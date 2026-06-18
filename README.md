@@ -45,8 +45,11 @@ time on triage and response instead of manual tracking.
 
 ## Quick Start
 
-Both methods need a `.env` first. Copy the template and set a strong `SECRET_KEY`
-(min 48 chars):
+Both methods need a `.env` first. Copy the template, then fill in your **database
+credentials** (`POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` /
+`DATABASE_URL`) and a strong `SECRET_KEY` (min 48 chars). Every variable is
+documented in `.env.example` and in [Environment Variables](#environment-variables)
+below.
 
 ```bash
 cp .env.example .env
