@@ -18,7 +18,7 @@ import os
 import uuid
 
 # ── Env vars must be set BEFORE any app import ──────────────────────────────
-os.environ.setdefault("SECRET_KEY", "test-secret-for-testing-only-min-48-chars!!")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests-only-not-a-real-secret-value")
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("LOG_LEVEL", "WARNING")
 

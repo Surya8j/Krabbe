@@ -9,15 +9,19 @@ Two-stage:
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import multiprocessing
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, NamedTuple, Optional
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session, load_only
 from loguru import logger
 
 from app.models import Asset, AssetCVEMatch, CVECache
+from app.services.config_service import config
 from app.services.cpe_service import cpe_prefix_from_full, parse_cpe_prefix
 from app.services.version_parser import (
     IncomparableVersionsError,
@@ -37,6 +41,45 @@ class MatchOutcome:
     reason: Optional[str]      # populated when status == needs_review
 
 
+class _PlainCVE(NamedTuple):
+    """ORM-free CVE view handed to the evaluators. Picklable, so the same
+    objects work in-process and across a process pool."""
+    cve_id: str
+    configurations: Optional[list]
+
+
+class _PlainAsset(NamedTuple):
+    """ORM-free asset view — only the outcome-determining fields. Picklable."""
+    cpe_string: Optional[str]
+    version_nvd: Optional[str]
+    version_type: Optional[str]
+    secondary_cpes: Optional[list]
+    vendor: Optional[str]
+    product: Optional[str]
+
+
+@dataclass
+class _AssetVersion:
+    """An asset version parsed once, then reused across every candidate CVE and
+    every cpeMatch — instead of re-parsing the same string on each comparison."""
+    is_wildcard: bool
+    parsed: Optional[VersionObject]
+    parse_error: Optional[str]
+
+
+def _parse_asset_version(asset_version: str, asset_version_type: str) -> _AssetVersion:
+    if asset_version in ("*", "-", ""):
+        return _AssetVersion(is_wildcard=True, parsed=None, parse_error=None)
+    try:
+        return _AssetVersion(
+            is_wildcard=False,
+            parsed=parse_as(asset_version, asset_version_type),
+            parse_error=None,
+        )
+    except VersionParseError as e:
+        return _AssetVersion(is_wildcard=False, parsed=None, parse_error=str(e))
+
+
 # ---------- version-bound check ----------
 
 
@@ -45,24 +88,29 @@ def _check_in_range(
     asset_version_type: str,
     cpe_match: dict,
     cpe_criteria_version: str,
+    *,
+    parsed_asset: "_AssetVersion | None" = None,
 ) -> tuple[str, str | None]:
     """Returns ('match' | 'no_match' | 'parse_error', detail).
 
     `cpe_criteria_version` is the version embedded in the CPE criteria string
     (used when no bounds are specified — i.e., exact-version vulnerability).
+
+    `parsed_asset` lets the caller parse the asset version once and reuse it
+    across every cpeMatch/CVE rather than re-parsing it on each call.
     """
     vsi = cpe_match.get("versionStartIncluding")
     vse = cpe_match.get("versionStartExcluding")
     vei = cpe_match.get("versionEndIncluding")
     vee = cpe_match.get("versionEndExcluding")
 
-    if asset_version in ("*", "-", ""):
+    av = parsed_asset if parsed_asset is not None else _parse_asset_version(
+        asset_version, asset_version_type)
+    if av.is_wildcard:
         return "match", "wildcard asset version — matches all"
-
-    try:
-        asset_v = parse_as(asset_version, asset_version_type)
-    except VersionParseError as e:
-        return "parse_error", f"asset version: {e}"
+    if av.parse_error is not None:
+        return "parse_error", f"asset version: {av.parse_error}"
+    asset_v = av.parsed
 
     has_bounds = any([vsi, vse, vei, vee])
 
@@ -137,7 +185,8 @@ def _cpe_version_field(cpe: str) -> str:
 
 
 def _evaluate_node_for_asset(
-    node: dict, asset_cpe_prefix: str, asset_version: str, asset_version_type: str
+    node: dict, asset_cpe_prefix: str, asset_version: str, asset_version_type: str,
+    *, parsed_asset: "_AssetVersion | None" = None,
 ) -> tuple[str, str | None]:
     """Within a node, evaluate cpeMatch entries (treated as OR within a node).
 
@@ -156,7 +205,9 @@ def _evaluate_node_for_asset(
             continue
         saw_relevant = True
         version_field = _cpe_version_field(criteria)
-        result, detail = _check_in_range(asset_version, asset_version_type, m, version_field)
+        result, detail = _check_in_range(
+            asset_version, asset_version_type, m, version_field,
+            parsed_asset=parsed_asset)
         if result == "match":
             return "match", detail
         if result == "parse_error":
@@ -174,6 +225,8 @@ def evaluate_cve_for_asset(
     asset_cpe_prefix: str,
     asset_version: str,
     asset_version_type: str,
+    *,
+    parsed_asset: "_AssetVersion | None" = None,
 ) -> tuple[str, str | None]:
     """Walks the configurations tree and returns ('match' | 'no_match' | 'needs_review' | 'irrelevant', detail).
 
@@ -187,13 +240,16 @@ def evaluate_cve_for_asset(
     if not cve_configurations:
         return "irrelevant", None
 
+    av = parsed_asset if parsed_asset is not None else _parse_asset_version(
+        asset_version, asset_version_type)
+
     saw_any_relevant = False
     parse_errors: list[str] = []
     and_partial_hits: list[str] = []
 
-    for config in cve_configurations:
-        op = (config.get("operator") or "OR").upper()
-        nodes = config.get("nodes", [])
+    for cfg in cve_configurations:
+        op = (cfg.get("operator") or "OR").upper()
+        nodes = cfg.get("nodes", [])
         relevant_in_config = False
         node_match_in_config = False
         node_match_detail: str | None = None
@@ -202,7 +258,8 @@ def evaluate_cve_for_asset(
         for node in nodes:
             negate = node.get("negate", False)
             result, detail = _evaluate_node_for_asset(
-                node, asset_cpe_prefix, asset_version, asset_version_type
+                node, asset_cpe_prefix, asset_version, asset_version_type,
+                parsed_asset=av,
             )
             if result == "irrelevant":
                 continue
@@ -262,10 +319,12 @@ def _evaluate_prefix(
     """Evaluate each CVE against the asset's CPE prefix + version. Caller
     supplies the candidate CVE iterable — DB query vs cache lookup is the
     only point of variation between the two execution paths."""
+    parsed = _parse_asset_version(version_nvd, version_type)
     outcomes: list[MatchOutcome] = []
     for cve in cves:
         result, detail = evaluate_cve_for_asset(
-            cve.configurations, prefix, version_nvd, version_type
+            cve.configurations, prefix, version_nvd, version_type,
+            parsed_asset=parsed,
         )
         reason = detail
         if component_label:
@@ -290,13 +349,15 @@ def _evaluate_vendor_product(
 ) -> list[MatchOutcome]:
     """Fallback evaluator for assets with no CPE — every match is medium-
     confidence ``vendor_product_match`` regardless of bounds outcome."""
+    parsed = _parse_asset_version(asset.version_nvd, asset.version_type)
     outcomes: list[MatchOutcome] = []
     for cve in cves:
         prefix = prefix_by_cve.get(cve.cve_id)
         if not prefix:
             continue
         result, detail = evaluate_cve_for_asset(
-            cve.configurations, prefix, asset.version_nvd, asset.version_type
+            cve.configurations, prefix, asset.version_nvd, asset.version_type,
+            parsed_asset=parsed,
         )
         if result in ("match", "needs_review"):
             outcomes.append(MatchOutcome(
@@ -481,18 +542,73 @@ def _match_asset_cached(
 ) -> list[MatchOutcome]:
     """Bulk-scan path: same orchestration as ``match_asset`` but with
     fetchers that read from pre-loaded dicts instead of hitting the DB.
-    Safe to call from worker threads — no DB session is touched."""
-    def fetch_prefix(prefix: str) -> list[CVECache]:
+    Safe to call from worker threads or processes — no DB session is touched."""
+    def fetch_prefix(prefix: str) -> list[_PlainCVE]:
         return [cve_by_id[cid] for cid in prefix_to_cve_ids.get(prefix, set())
                 if cid in cve_by_id]
 
-    def fetch_vp(a: Asset) -> tuple[list[CVECache], dict[str, str]]:
+    def fetch_vp(a) -> tuple[list[_PlainCVE], dict[str, str]]:
         pair = (a.vendor.lower(), a.product.lower())
         prefix_by_cve = vp_to_info.get(pair, {})
         cves = [cve_by_id[cid] for cid in prefix_by_cve if cid in cve_by_id]
         return cves, prefix_by_cve
 
     return _match_asset_with_fetcher(asset, fetch_prefix, fetch_vp)
+
+
+# ---------- dedup + process-pool plumbing ----------------------------------
+
+
+def _asset_key(asset: Asset) -> tuple:
+    """Outcome-determining signature of an asset. Two assets with equal keys
+    yield byte-identical match outcomes (outcomes never reference asset
+    identity), so each distinct key is evaluated only once per scan."""
+    return (
+        asset.cpe_string or "",
+        (asset.vendor or "").lower(),
+        (asset.product or "").lower(),
+        asset.version_nvd or "",
+        asset.version_type or "",
+        json.dumps(asset.secondary_cpes or [], sort_keys=True),
+    )
+
+
+# Real multi-core matching needs processes — the evaluator is pure-Python and
+# GIL-bound, so threads give no speedup. We use the 'spawn' start method
+# deliberately: jobs run inside scheduler *threads*, and forking a
+# multithreaded process risks deadlock. Spawn re-imports this module per child
+# (no DB access at import time) and the read-only CVE caches are shipped once
+# per worker via the initializer rather than per task.
+_POOL_PREFIX: dict = {}
+_POOL_VP: dict = {}
+_POOL_CVE: dict = {}
+
+
+def _pool_init(prefix_to_cve_ids, vp_to_info, cve_by_id) -> None:
+    global _POOL_PREFIX, _POOL_VP, _POOL_CVE
+    _POOL_PREFIX, _POOL_VP, _POOL_CVE = prefix_to_cve_ids, vp_to_info, cve_by_id
+
+
+def _pool_match_key(key, rep_asset):
+    return key, _match_asset_cached(rep_asset, _POOL_PREFIX, _POOL_VP, _POOL_CVE)
+
+
+def _evaluate_keys_parallel(
+    key_to_plain: dict, prefix_to_cve_ids: dict, vp_to_info: dict,
+    cve_by_id: dict, max_workers: int,
+) -> dict[tuple, list[MatchOutcome]]:
+    ctx = multiprocessing.get_context("spawn")
+    results: dict[tuple, list[MatchOutcome]] = {}
+    with ProcessPoolExecutor(
+        max_workers=max_workers, mp_context=ctx,
+        initializer=_pool_init,
+        initargs=(prefix_to_cve_ids, vp_to_info, cve_by_id),
+    ) as pool:
+        futures = [pool.submit(_pool_match_key, k, rep) for k, rep in key_to_plain.items()]
+        for fut in as_completed(futures):
+            k, outcomes = fut.result()
+            results[k] = outcomes
+    return results
 
 
 def scan_all_assets(db: Session, on_progress=None) -> dict[str, int]:
@@ -540,29 +656,60 @@ def scan_all_assets(db: Session, on_progress=None) -> dict[str, int]:
     for by_cve in vp_to_info.values():
         all_cve_ids |= by_cve.keys()
 
-    cve_by_id: dict[str, CVECache] = {}
+    cve_by_id: dict[str, _PlainCVE] = {}
     if all_cve_ids:
         cve_by_id = {
-            c.cve_id: c for c in
-            db.query(CVECache)
+            c.cve_id: _PlainCVE(c.cve_id, c.configurations)
+            for c in db.query(CVECache)
+            .options(load_only(CVECache.cve_id, CVECache.configurations))
             .filter(CVECache.cve_id.in_(all_cve_ids), CVECache.is_rejected.is_(False))
             .all()
         }
 
-    # ── parallel evaluation (pure Python, no DB access in workers) ────────
-    def evaluate(asset: Asset) -> tuple[Asset, list[MatchOutcome]]:
-        return asset, _match_asset_cached(asset, prefix_to_cve_ids, vp_to_info, cve_by_id)
+    # ── dedup identical assets ────────────────────────────────────────────
+    # Outcomes depend only on (cpe/vendor/product, version, version_type,
+    # secondary CPEs) — never on asset identity. A fleet of N identical hosts
+    # is therefore evaluated once and the result fanned out, turning the common
+    # "500 identical Ubuntu boxes" case from 500 tree-walks into one.
+    asset_keys = [_asset_key(a) for a in assets]
+    key_to_plain: dict[tuple, _PlainAsset] = {}
+    for a, k in zip(assets, asset_keys):
+        if k not in key_to_plain:
+            key_to_plain[k] = _PlainAsset(
+                cpe_string=a.cpe_string, version_nvd=a.version_nvd,
+                version_type=a.version_type, secondary_cpes=a.secondary_cpes,
+                vendor=a.vendor, product=a.product,
+            )
 
+    # ── evaluate each distinct key once ───────────────────────────────────
+    # Pure-Python tree-walking is GIL-bound, so for large heterogeneous fleets
+    # we farm the distinct keys out to a process pool (real cores). Small fleets
+    # stay in-process to avoid spawn overhead. Both thresholds are admin-tunable.
+    max_workers = int(config.get("scan.match_max_workers", 0)) or min(8, (os.cpu_count() or 2))
+    min_keys_parallel = int(config.get("scan.parallel_min_keys", 200))
+    outcomes_by_key: dict[tuple, list[MatchOutcome]] = {}
+    if len(key_to_plain) >= min_keys_parallel and max_workers > 1:
+        try:
+            outcomes_by_key = _evaluate_keys_parallel(
+                key_to_plain, prefix_to_cve_ids, vp_to_info, cve_by_id, max_workers
+            )
+        except Exception as e:  # never let parallelism break a scan
+            logger.warning(f"scan: parallel evaluation failed ({e}); falling back to serial")
+            outcomes_by_key = {}
+    if not outcomes_by_key:
+        for k, rep in key_to_plain.items():
+            outcomes_by_key[k] = _match_asset_cached(
+                rep, prefix_to_cve_ids, vp_to_info, cve_by_id
+            )
+
+    # ── persist (main process only — the Session is not thread/process safe) ─
     total_inserted = 0
     done = 0
-    with ThreadPoolExecutor(max_workers=min(8, len(assets))) as pool:
-        futures = {pool.submit(evaluate, a): a for a in assets}
-        for future in as_completed(futures):
-            asset, outcomes = future.result()
-            total_inserted += persist_outcomes(asset, outcomes, db)
-            done += 1
-            if on_progress and done % 5 == 0:
-                on_progress(f"Scanned {done}/{len(assets)} assets, {total_inserted} new matches")
+    for asset, k in zip(assets, asset_keys):
+        total_inserted += persist_outcomes(asset, outcomes_by_key.get(k, []), db)
+        done += 1
+        if on_progress and done % 25 == 0:
+            on_progress(f"Scanned {done}/{len(assets)} assets, {total_inserted} new matches")
 
     if on_progress:
         on_progress(f"Scanned {done}/{len(assets)} assets, {total_inserted} new matches")
