@@ -1,0 +1,445 @@
+CVE THREAT HUNTER — REMAINING CODE REVIEW FINDINGS
+====================================================
+
+Last updated: 2026-06-17 (audit refresh + new findings)
+Source: full review across backend services/models, API/jobs, frontend, infra
+
+Audit-refresh notes (2026-06-17):
+  Items below tagged [LIKELY FIXED — verify in <commit>] were closed by
+  commits landed between 2026-06-12 and 2026-06-15. Verify the diff matches
+  the original finding and prune the entry. See AUDIT 2026-06-17 section
+  below for fresh findings from a cross-feature pass.
+
+Already fixed (excluded from this list):
+  Slice 1 (top-10):
+    A1  watchlist user_id filter
+    A2  block admin → superadmin escalation
+    A3  /api/jobs/run/{name} admin-gated
+    A4  CSRF on /cves/{id}/ai-analysis
+    A5  page routes verify jti revocation
+    A7  /api/admin/tests/run endpoint removed
+    A8  decrypt_value raises SecretDecryptError
+    A9  admin/sessions.html XSS (safe DOM rewrite)
+    A10 dashboard.js label escaping
+    A11 base.html user fields use |tojson
+    A14 LimitRequestSizeMiddleware split + nginx body-size comment
+    B1  ghsa_fetch defensive quote-strip on last_fetch parse
+
+  Slice 2 (B/C/F batch):
+    B2  jobs/queue.py: added ghsa_fetch + retention_cleanup
+    B3  matches.html hasFilters reads DOM (was always true)
+    B4  added .hide-col-access CSS rule
+    B5  cve_ingest inverted-index now diffs instead of DELETE+INSERT
+    B6  ghsa_ingest uses ON CONFLICT (race-safe upsert)
+    B7  removed dead VersionObject.to_normalized + compare()
+    B9  matches /by-cve new_only aligned to max(detected_at)
+    B11 cve_publish_timeline now respects a days param (default 1095)
+    B12 bulk_ignore_by_filter caps at 10000, returns truncated flag
+    B13 dashboard failed_jobs latest-success pre-fetch + top-cves per-CVE cap
+    B15 matches page_size cap 1000→200
+    B16 ai-analysis + rescan converted to async def (no more asyncio.run)
+    B18 NOT IN → NOT EXISTS in scan_now cleanup
+    B20 logout now logs+rolls back on audit/revoke failure
+    B21 worker periodic stale-running cleanup (every 15 min, >180 min cutoff)
+    B22 worker reconcile_loop stale "60s" comment fixed
+    B23 UserIgnoredCVE + UserSession exported from models/__init__.py
+    B24 dead navbar-nav dock handler removed
+    B25 dead drawSeverity + _severityChart removed
+    B27 .text-muted reconciled (compat.css now uses --text-muted with fallback)
+    B28 assets.js CSV upload uses window.api()
+    B29 audit actor_username capped at 64 chars on unknown-user failed login
+    C9  utils/time.py utc_naive_now() helper + replaced deprecated datetime.utcnow()
+    C12 _filters.ignored_cves_subquery helper, applied in news.py / dashboard.py / export.py
+    F1  worker heartbeat job + meaningful healthcheck
+    F2  backend healthcheck in compose + worker depends_on: service_healthy
+    F4  requirements-dev.txt split (CI installs it; runtime image won't ship test deps next rebuild)
+    F5  base image pinned to python:3.11.9-slim-bookworm (specific patch + distro)
+    F7  test_mark_kev_empty_list comment corrected (no behaviour conflict — comment was wrong)
+    F8  VersionObject __lt__/__le__/__gt__/__ge__ for sort/property tests
+    F9  test_rate_limit_triggers_429 _check_login_rate signature corrected
+
+  Slice 3 (C-section refactors):
+    C1   apply_text_search helper in api/_filters.py, applied across
+         news/assets/cves/watchlist/export/dashboard (~10 sites)
+    C2   window.renderPagination shared by assets.js / asset_detail.js /
+         matches.html / news.js / github.js
+    C3   admin/settings.html drops local escapeHtml, uses window.escapeHtml
+    C5   window.epssColor + window.epssBadgeHtml (with bare opt) shared by
+         app.js / news.js / matches.html
+    C6   window.parseAffectedVersions shared by app.js + asset_detail.js
+    C7   window.watchlistCache{Key,Get,Set} — news.js & github.js now share
+         the localStorage cache helpers (full UI dedup deferred — see below)
+    C8   window.newStripHtml shared by news.js + dashboard.js
+    C10  CachedSingleton base class in services/_cached.py
+         (ConfigService + TaxonomyService both inherit)
+    C11  _paginate(client, url, params, container_key, item_key) used by
+         iter_cves_by_modified_window / iter_cves_by_keyword /
+         iter_cves_by_cpe / iter_cpe_dictionary
+    C14  make_nvd_cve_dict() in tests/conftest.py, applied across
+         test_api_{news,cves,export,search,dashboard,matches}.py
+
+  Slice 4 (quick-wins):
+    A19  SECRET_KEY placeholder values rejected at boot (with ENVIRONMENT=test
+         bypass for CI)
+    A20  docker-compose ${VAR:?required} on POSTGRES_*/DATABASE_URL/SECRET_KEY;
+         ENVIRONMENT/LOG_LEVEL get sane defaults
+    B26  Z-index centralised via --z-modal / --z-modal-backdrop in style.css
+         :root; compat.css consumes them
+    B33  upsert_cve accepts return_row=False; cve_fetch / scan_now /
+         watchlist_fetch / assets-rescan use the fast path
+    C15  authenticate_token(token, db, *, touch_last_seen) — single source
+         of truth for JWT + jti revocation; both pages.py and deps.py use it
+    F11  tests/test_helpers.py — 13 unit tests covering apply_text_search,
+         ignored_cves_subquery, CachedSingleton (lazy/TTL/invalidate),
+         make_nvd_cve_dict, utc_naive_now
+
+  Slice 5a (perf + regression coverage):
+    B14  api/watchlist.list_keywords now does ONE table pass with
+         SUM(CASE WHEN ILIKE %k% THEN 1 ELSE 0 END) per keyword. Replaces
+         N separate full-table scans. Long-term fix (pg_trgm GIN index)
+         is still open as B14b.
+    F6   tests/test_security_regression.py — 11 regression tests pinning
+         the Slice 1 security contracts:
+           - A1 watchlist user-id isolation (list/delete/add-dedup per user)
+           - A2 admin → superadmin escalation blocked (with superadmin
+             counter-test confirming the guard is scoped)
+           - A3 jobs/run admin-gating
+           - A4 ai-analysis CSRF (cookie auth without X-CSRF-Token → 403)
+           - A5 page routes redirect on revoked session (dashboard + admin)
+           - A8 decrypt_value raises SecretDecryptError on bad ciphertext
+           - persist_outcomes preserves user-triaged statuses (§9 invariant)
+
+  Slice 5b (perf + UX polish):
+    B30  Dashboard top-cves uses ROW_NUMBER() OVER (PARTITION BY cve_id)
+         in a CTE — Postgres only materialises the 25 rows per CVE we'll
+         actually render, no longer fetching 5000-row sets just to discard
+         4975 of them client-side.
+    B31  manual_scan returns status='partial' when sub-step warnings cross
+         the configured threshold. tracked_job.complete_job_run honours
+         details['status']. admin/jobs.html + app.js render the new state.
+    B32  scheduler.stale_running_minutes + scheduler.partial_failure_threshold
+         now live in system_config (migration 0028). Worker + scan_now read
+         from config with the existing 180-min / 2-warning defaults.
+
+  Tests: 180/180 passing (same as Slice 5a — these are SQL/config changes
+  not exercised by the existing tests).
+
+Severity legend:
+  C = critical   H = high   M = medium   L = low
+
+
+================================================================================
+SECTION A — SECURITY & AUTH (remaining)
+================================================================================
+
+[L/M] A21 — Header injection via config-supplied API keys
+    Files: services/{nvd,github,groq,epss}_client.py
+    API keys read from system_config are injected into HTTP headers (apiKey,
+    Authorization: Bearer) without stripping/rejecting newlines. A malicious
+    admin pasting `"actual-key\r\nX-Evil: foo"` could smuggle headers. Strip
+    \r/\n at the client call sites; reject non-printable in config.set for
+    secret-typed keys.
+
+[H] A6 — SSRF via config-driven base URLs
+    Files: services/nvd_client.py, services/github_client.py, services/groq_client.py,
+           services/epss_client.py, api/assets.py:425-481 (cpe_suggestions)
+    All HTTP clients pull base URLs from system_config. No host allow-list.
+    Fix: validate URL netloc against a hard-coded allow-list before issuing.
+
+[L/M] A15 — bcrypt 72-byte silent truncation
+    services/auth_service.py:24-33. validate_password_complexity must reject
+    > 72-byte UTF-8 passwords explicitly.
+
+[M] A16 — Mass session revocation on every successful login
+    api/auth.py:148-152. Document and intentional? If not, scope to "revoke
+    sessions older than N hours".
+
+[M] A17 — Login rate limit is per-process in-memory
+    api/auth.py:40-60. Per-process multiplies with --workers / multi-container.
+    Move to Redis/DB-backed counter. Also docs say 15 attempts; code allows 10.
+
+[H] A18 — python-jose==3.3.0 has known CVEs
+    requirements.txt:22. Migrate to PyJWT or upgrade. auth_service.py already
+    pins algorithms=["HS256"] so direct exposure is low, but lib is dead.
+
+[H] A19 — .env.example default SECRET_KEY passes validation
+    config.py should refuse to boot if SECRET_KEY matches a placeholder.
+
+[M] A20 — Postgres env vars without ${VAR:?required}
+    docker-compose.yml:11-14. Silent boot with empty creds if .env missing.
+
+[M] CSP allows 'unsafe-inline' on script-src and style-src
+    app/main.py:38-45. Vendor bootstrap.bundle.min.js locally; drop
+    cdn.jsdelivr.net from script-src; use per-request nonces for inline.
+
+[M] No Strict-Transport-Security header
+    app/main.py:33-37. Add when settings.is_production (depends on TLS).
+
+[L] Deprecated X-XSS-Protection
+    app/main.py:35. Delete the header.
+
+[M] No Cache-Control: no-store on auth-gated SSR pages
+    routes/pages.py. Templates can be cached by intermediaries or Back/Forward
+    post-logout. Add `Cache-Control: no-store, no-cache, must-revalidate, private`
+    on all auth-gated TemplateResponses.
+
+[M] No secrets segregation in compose
+    docker-compose.yml. SECRET_KEY in env → visible via docker inspect.
+    Use compose secrets: file mounts.
+
+[H] nginx — no TLS / no HSTS
+    nginx/nginx.conf. Either terminate TLS here or document an upstream LB
+    handles it (Secure cookies break without HTTPS).
+
+[LIKELY FIXED — verify in 8113b62] base.html — theme-toggle button has no aria-pressed
+    templates/base.html:130-140. 8113b62 "theme aria-pressed" suggests fixed.
+
+[L] Multiple confirm() dialogs
+    app.js:314, admin/schedule.html:76, admin/sessions.html:46, news.js:275.
+    Migrate to the proper modal pattern.
+
+[L] CPE URL request scheme not validated in CVE refs
+    static/js/app.js:464 (_refItem). Add `/^https?:/.test(url)` guard.
+
+
+================================================================================
+SECTION B — CORRECTNESS / BUGS (remaining)
+================================================================================
+
+[LIKELY FIXED — verify in 944271f] B8 — Two parallel matcher implementations
+    services/matcher.py. `match_asset`+helpers (per-asset rescan path) and
+    `_match_asset_cached`+helpers (scan_all_assets path) duplicate MatchOutcome
+    construction byte-for-byte. Commit 944271f rewrites matcher.py (281 lines
+    changed) and introduces _match_asset_with_fetcher orchestrator. Confirm
+    no MatchOutcome duplication remains, then delete.
+
+[LIKELY FIXED — verify in 944271f] B10 — export_intel filter pipeline diverges from /api/news
+    api/export.py:42-113 ignored q, watchlist, changed_only, new_only.
+    Commit 944271f adds api/_intel.py (111 lines new) with shared
+    build_intel_query / IntelFilterParams used by both news.py and export.py.
+    Confirm export now honours all news filters, then delete.
+
+[L] B14b — list_keywords would benefit from pg_trgm GIN index
+    Slice 5a shipped the single-pass aggregation. ILIKE %term% over
+    CVECache.description still does a sequential scan (one pass instead
+    of N), so for large CVE caches a pg_trgm GIN index is the next step:
+        CREATE EXTENSION IF NOT EXISTS pg_trgm;
+        CREATE INDEX ix_cve_description_trgm ON cve_cache
+            USING gin (description gin_trgm_ops);
+    Requires an Alembic migration + Postgres extension on prod.
+
+[M] B17 — manual_scan creates ~8 JobRun rows
+    jobs/scan_now.py. Sub-jobs each go through @tracked_job and create their
+    own job_runs row. Proper fix needs:
+      1) job_runs.parent_run_id column + migration
+      2) contextvar in tracked_job so sub-runs skip JobRun creation or get
+         tagged with parent_run_id
+      3) admin/jobs UI default-filter to top-level runs
+    Tracked in code via TODO(B17) in scan_now.py.
+
+[M] B26 — style.css overrides compat.css modal z-index
+    style.css:735-736 (.modal=460, .modal-backdrop=450) vs compat.css
+    (199/200). Architecture.md §13 documents 199/200. Pick one; the original
+    driver was sidebar (z=200) vs modal — now that Rule 1 puts modals outside
+    main-wrap, the 199/200 values suffice. Verify and consolidate.
+
+
+================================================================================
+SECTION C — DUPLICATION (remaining — refactors)
+================================================================================
+
+All numbered C items from the original list are fixed. Remaining:
+
+C16 dashboard.watchlist_summary builds the apply_text_search query via
+    ";".join(keywords). A keyword containing ';' would split into two terms.
+    Per-user keywords are validated as plain String(200) — no separator check.
+    Either reject ';' in /api/watchlist (add_keyword) or extend
+    apply_text_search to accept a pre-split list.
+
+C7  PARTIAL — full watchlist-UI consolidation between news.{html,js} and
+    github.{html,js} (pill rendering, collapse animation, filter-toggle).
+    Slice 3 factored out the localStorage cache helpers; the rendering and
+    filter logic still diverge because each page has a different state
+    shape. Needs a Watchlist controller class with hooks for "added/
+    removed/toggled" — moderate refactor.
+
+  -- Skipped (intentionally) --
+  C4   formatRelativeTime _relTime in github.js — github.js is a candidate
+       for removal entirely once /github page is decommissioned (D10). Defer.
+  C13  cve_ingest severity_changed_at / any_field_changed_at case() — only
+       two call sites; helper would obscure intent without meaningful saving.
+
+
+================================================================================
+SECTION D — ARCHITECTURE.MD DRIFT
+================================================================================
+
+D1  §4: `GET /api/server-time` doc says `{"utc": ...}`; code returns `{"iso": ...}`.
+
+D2  §6 Matches: doc says PATCH/{id} + POST/bulk; code is PUT/{id} + POST/bulk-update.
+
+D3  §6 Watchlist: doc says POST /ignore-cve; code is POST /ignore + DELETE
+    /ignore/{cve_id} + POST /ignore/bulk + POST /ignore/bulk-filter.
+
+D4  §6 Jobs: doc references nonexistent /api/jobs/runs and /api/jobs/cve-fetch-now;
+    real surface is /api/jobs/run/{name}, /backfill, /cancel, /latest, /scan-now,
+    plus /api/admin/jobs.
+
+D5  §6 Admin: doc says /api/admin/config/{key}; code is /api/admin/settings/{key}.
+    Verify secret-vs-non-secret enforcement lives somewhere (config.set ?).
+
+D6  §6 Auth: doc says 15-failures rate limit; code is 10.
+
+D7  §6 CVEs: doc lists /api/cves/{cve_id} + /{cve_id}/affected-products; code
+    has list /api/cves, /history, /ai-analysis and NO /affected-products route.
+
+D8  §6 omits /api/github, /api/assets/bulk-*, /api/matches/by-cve, /api/jobs/latest, etc.
+
+D9  §8 omits ghsa_fetch job.
+
+D10 §5/§6/§11/§12 omit GHSA models, /github page, github.html / github.js.
+
+D11 §13 z-index stack contradicts style.css:735-736 (see B26).
+
+D12 §15 Rule 1 table missing: audit-detail-modal, asset-danger-confirm-modal,
+    decomm-confirm-modal, reset-pw-confirm-modal.
+
+D13 §3 .env example doesn't match committed .env.example (URL scheme, DB name,
+    unused WEB_HOST/FRONTEND_DIR).
+
+
+================================================================================
+SECTION E — SCHEMA / MIGRATION
+================================================================================
+
+E1  cve_change_log.cve_id is Text but cve_cache.cve_id is VARCHAR(20).
+    Cross-type FK works in PG but unconventional.
+
+E2  user_sessions.jti: migration creates ix_user_sessions_jti AND
+    models/session.py sets unique=True — two indexes on the same column.
+
+E3  Partial unique constraint on AssetCVEMatch (asset_id, cve_id) WHERE
+    history_id IS NULL (migration 0020) is NOT reflected in models/match.py.
+
+E4  ghsa_cache.references column name shadows the SQLAlchemy `references`
+    function (typing/cosmetic).
+
+E5  (new) Asset.version_normalized JSONB column is no longer written
+    (to_normalized() was deleted in B7). Either reintroduce a writer or drop
+    the column in a future migration.
+
+
+================================================================================
+SECTION F — INFRA / CI / TESTS (remaining)
+================================================================================
+
+[M] No type checking
+    pyright or mypy strict mode would surface latent Optional-handling bugs
+    and ORM type drift across the codebase. Add it before the next refactor
+    slice — easier to fix one class of error at a time than to find them all
+    accidentally.
+
+[M] No frontend test framework
+    Zero JS tests. Adding vitest + jsdom with a sanity test per window.*
+    helper (epssBadgeHtml, renderPagination, parseAffectedVersions,
+    newStripHtml, watchlistCache*) would catch the kind of break that
+    silently degrades multiple pages at once.
+
+[M] Architecture.md ↔ code drift enforcement
+    arch.md states "Living document. Update this file whenever a structural
+    change is made" but nothing enforces it. Either add a CI contract test
+    (walk app.routes vs §6 table) or a pre-commit hook that warns when
+    app/api/* or app/models/* changes without arch.md.
+
+[M] F3 — No CI lint / type / coverage gate
+    .github/workflows/test.yml. Single Python version, no matrix, no
+    fail-fast, no concurrency: block, no Docker image build job, no image
+    scan (trivy/grype). Adding these is half-a-day's work, separate PR.
+
+[H] F6 — Coverage gaps (regression tests for the new behaviours)
+    Need new tests for:
+      - /api/auth/change-password endpoint
+      - JWT revocation (user_sessions.revoked_at) round-trip
+      - CSRF enforcement on cookie-auth (tests bypass via Bearer today)
+      - persist_outcomes preserves user-triaged statuses
+      - Open-ended range guard in matcher
+      - Secondary CPE / component matches
+      - AES encryption round-trip (services/encryption.py)
+      - audit_service.write_audit
+      - kev_client / epss_client / nvd_client / groq_client
+      - Page-route session-revocation check (A5 fix)
+      - Cross-user watchlist isolation (A1 fix)
+      - admin→superadmin escalation rejection (A2 fix)
+      - jobs/run admin-gating (A3 fix)
+      - ai-analysis CSRF (A4 fix)
+    Each is small but the volume warrants a dedicated test slice.
+
+[M] F10 — Migrate API tests to conftest factories
+    _nvd / _make_user / _make_asset re-defined in nearly every API test file;
+    conftest.cve_factory and asset_factory are largely unused. Worth a focused
+    refactor once F6 lands so new tests build on the factories.
+
+[L] F8b — Property tests `except VersionParseError: pass` vacuous-pass risk
+    test_version_parser_property.py. Multiple bare except blocks let
+    "all generated inputs raise" pass with no assertions. Tighten with
+    @example(...) to guarantee at least one valid case per property.
+
+
+================================================================================
+SECTION G — MISC / LOW SEVERITY (unchanged from previous list)
+================================================================================
+
+G1   services/config_service.py — holds _lock during DB I/O (brief).
+G2   services/encryption.py — module-constant salt (acceptable for HKDF).
+G3   services/cpe_service.py:34-36 — split(":") doesn't handle escaped colons.
+G4   services/version_parser.py:41-45 — `custom` type raises on `==` (every
+     custom asset → needs_review on any CVE with bounds).
+G5   services/translation_service.py — _windows_server_translator regex never
+     matches windows_10/windows_11 friendly versions.
+G6   config.py:26-28 @lru_cache on get_settings() is decorative.
+G7   app.js MutationObserver re-runs initTooltips on every DOM mutation.
+G8   Several bootstrap.Modal.getInstance(...).hide() without null-guard.
+G9   Hardcoded colors bypass design tokens (badge-ghsa, app.js NEW strip).
+G10  services/auth_service.py:56 — `import uuid` inside function.
+G11  services/cpe_service.py:71 — redundant import inside upsert_many.
+G12  .env.example documents WEB_HOST / FRONTEND_DIR but neither is read.
+G13  .dockerignore excludes architecture.md and README.md.
+G14  pytest.ini:10 disables cache provider for no documented reason.
+G15  backend/.coveragerc omit pattern points to nonexistent path.
+G16  nvd_client.py:154-156 pagination compares against per-request total.
+G17  kev_client.py:42-46 — `data` referenced outside for-loop body.
+G18  groq_client.py — no retry on transient 5xx; epss/nvd do.
+G19  translation_service.py — module-level mutable _TRANSLATORS dict.
+G20  cli/__main__.py:57 — silent superadmin→admin downgrade on --force.
+G21  cli/__main__.py:25 — email defaults to "" (positional, Typer warns).
+G22  services/audit_service.py:27-37 — db.flush() per audit write.
+G23  routes/pages.py _ctx passes full User ORM to templates.
+G24  news.js — removing an ignored CVE card doesn't update pagination total.
+     [LIKELY FIXED — verify in 0c6de92: "undo on ignore" suggests rework]
+
+
+================================================================================
+SUGGESTED NEXT SLICE (Slice 5)
+================================================================================
+
+Highest-impact remaining items, in dependency order:
+
+  Security hardening (each is small):
+    1.  A6   SSRF allow-list for outbound HTTP clients — 1-2 hours
+    2.  A21  Strip \r/\n in API-key headers — 30 min
+    3.  CSP  Drop 'unsafe-inline' + jsdelivr CDN (needs nonce plumbing)
+    4.  HSTS header (when settings.is_production)
+    5.  Cache-Control: no-store on auth-gated pages
+    6.  A18  python-jose CVE — migrate to PyJWT (or upgrade)
+    7.  A17  DB-backed login rate-limit (currently per-process)
+    8.  nginx TLS termination — ops decision
+
+  Performance / correctness:
+    9.  B14b list_keywords pg_trgm GIN index — 1 hour (migration)
+
+  Refactors:
+    10. B8   matcher dedup — half-day
+    11. B10  export/news filter consolidation — half-day
+    12. F10  migrate API tests to factories
+    13. Add pyright/mypy strict
+    14. Add vitest + jsdom for frontend

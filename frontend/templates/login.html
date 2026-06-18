@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}Sign in &middot; {{ app_name }}{% endblock %}
+{% block content %}
+<div style="width:100%;max-width:340px;margin:0 auto">
+  <div class="text-center mb-4">
+    <img src="/static/favicon.svg" alt="logo" style="height:80px;width:auto;margin-bottom:16px;opacity:0.9;">
+    <div style="font-size:var(--text-md);font-weight:600;color:var(--text-primary);margin-bottom:4px">{{ app_name }}</div>
+    <div class="text-muted text-xs">CVE threat intelligence platform</div>
+  </div>
+  <div class="card">
+    <div class="card-body p-4">
+      <!-- Filled in by inline script below when arriving with ?next= from an
+           auth-required page (i.e. the session expired or never existed). -->
+      <div id="session-notice" class="alert alert-warning py-2 px-3 mb-3 d-none text-sm"></div>
+
+      <form id="login-form" novalidate>
+        <div class="mb-3">
+          <label class="form-label">Username</label>
+          <input type="text" class="form-control" name="username" required autofocus autocomplete="username">
+        </div>
+        <div class="mb-2">
+          <label class="form-label">Password</label>
+          <div class="pw-toggle-wrap">
+            <input type="password" class="form-control" name="password" id="login-password" required autocomplete="current-password">
+          </div>
+        </div>
+        <!-- Caps Lock indicator — shown only while the password field has
+             focus AND the OS modifier is detected as on. Hidden by default. -->
+        <div id="caps-lock-warning" class="text-warning d-none mb-3" style="font-size:var(--text-xs);line-height:1.4">
+          <span aria-hidden="true">⚠</span> Caps Lock is on
+        </div>
+        <button type="submit" class="btn btn-primary w-100" id="login-submit">
+          <span class="spinner-border spinner-inline d-none me-2" id="login-spinner" role="status" aria-hidden="true"></span>
+          <span id="login-submit-label">Sign in</span>
+        </button>
+        <div id="login-error" class="alert alert-danger mt-3 d-none text-sm" role="alert"></div>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const form = document.getElementById("login-form");
+  const err = document.getElementById("login-error");
+  const notice = document.getElementById("session-notice");
+  const btn = document.getElementById("login-submit");
+  const label = document.getElementById("login-submit-label");
+  const spinner = document.getElementById("login-spinner");
+  const pwField = document.getElementById("login-password");
+  const capsWarn = document.getElementById("caps-lock-warning");
+
+  // ── "Your session has expired" hint when arriving via /login?next=…
+  // The auth-required page route redirected the user here. Anything other
+  // than a bare `/` or `/login` itself means they were doing something.
+  const next = new URL(location.href).searchParams.get("next");
+  if (next && next !== "/" && next !== "/login") {
+    notice.textContent = "Your session has expired — please sign in again.";
+    notice.classList.remove("d-none");
+  }
+
+  // ── Caps Lock indicator
+  // Browsers expose KeyboardEvent.getModifierState("CapsLock") on key events.
+  // We listen on the password field; hide the warning when the field loses
+  // focus so it doesn't linger after the user moves on.
+  function updateCapsWarn(event) {
+    let on = false;
+    try { on = !!event.getModifierState && event.getModifierState("CapsLock"); }
+    catch (_) { on = false; }
+    capsWarn.classList.toggle("d-none", !on);
+  }
+  pwField.addEventListener("keydown", updateCapsWarn);
+  pwField.addEventListener("keyup", updateCapsWarn);
+  pwField.addEventListener("blur", () => capsWarn.classList.add("d-none"));
+
+  // ── Clear error / notice when user starts editing
+  form.addEventListener("input", () => {
+    err.classList.add("d-none");
+    notice.classList.add("d-none");
+  });
+
+  // ── Distinct error UX for 401 / 423 / 429
+  function showError(message, variant) {
+    err.textContent = message;
+    err.className = "alert mt-3 text-sm alert-" + (variant || "danger");
+    err.classList.remove("d-none");
+  }
+  function messageFor(status, detail) {
+    if (status === 423) {
+      return { msg: detail || "Account locked. Wait a few minutes or contact an admin.", variant: "warning" };
+    }
+    if (status === 429) {
+      return { msg: detail || "Too many attempts from this IP. Wait a minute before retrying.", variant: "warning" };
+    }
+    return { msg: detail || "Invalid username or password.", variant: "danger" };
+  }
+
+  function setBusy(busy) {
+    btn.disabled = busy;
+    spinner.classList.toggle("d-none", !busy);
+    label.textContent = busy ? "Signing in…" : "Sign in";
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    err.classList.add("d-none");
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: form.username.value,
+          password: form.password.value,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const { msg, variant } = messageFor(res.status, data.detail);
+        showError(msg, variant);
+        // Auto-clear password on failed login — operators often hammer
+        // submit with a typo'd password; wiping the field guides them to
+        // re-enter (and avoids the "I already pasted it!" mid-attempt
+        // confusion).
+        pwField.value = "";
+        pwField.focus();
+        setBusy(false);
+        return;
+      }
+      const data = await res.json();
+      const rawNext = next || "/dashboard";
+      const safeNext = (rawNext.startsWith("/") && !rawNext.startsWith("//")) ? rawNext : "/dashboard";
+      location.href = data.user.must_change_password ? "/change-password" : safeNext;
+    } catch (_) {
+      showError("Network error — please try again.", "danger");
+      setBusy(false);
+    }
+  });
+})();
+</script>
+{% endblock %}

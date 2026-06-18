@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}Job History &middot; Admin{% endblock %}
+{% block content %}
+
+<div class="page-header">
+  <div class="page-header-title">Job History</div>
+  <div class="page-header-actions">
+    <span class="text-muted small">Auto-refreshes every 5s &middot; Last: <span id="jobs-last-refresh">—</span></span>
+  </div>
+</div>
+
+<!-- Backfill card -->
+<div class="card mb-3">
+  <div class="card-header">CVE Backfill</div>
+  <div class="card-body">
+    <p class="text-muted small mb-3">Fetch CVEs from NVD for a specific date range. Useful for pulling in historical data not yet in the cache. Runs as a <code>cve_fetch</code> job — results appear in the table below.</p>
+    <div class="row g-2 align-items-end">
+      <div class="col-auto">
+        <label class="form-label small mb-1">Start date</label>
+        <input type="date" class="form-control form-control-sm" id="backfill-start" style="width:160px">
+      </div>
+      <div class="col-auto">
+        <button class="btn btn-sm btn-primary" id="backfill-btn">Run Backfill</button>
+      </div>
+      <div class="col-auto">
+        <span id="backfill-msg" class="small"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card mb-3"><div class="card-body">
+  <div class="row g-2">
+    <div class="col-md-4"><select class="form-select" id="filter-job">
+      <option value="">All jobs</option>
+      <option value="cve_fetch">cve_fetch</option>
+      <option value="cpe_refresh">cpe_refresh</option>
+      <option value="match_scan">match_scan</option>
+      <option value="kev_refresh">kev_refresh</option>
+      <option value="epss_refresh">epss_refresh</option>
+      <option value="watchlist_fetch">watchlist_fetch</option>
+      <option value="manual_scan">manual_scan</option>
+      <option value="retention_cleanup">retention_cleanup</option>
+    </select></div>
+    <div class="col-md-4"><select class="form-select" id="filter-status">
+      <option value="">All statuses</option>
+      <option value="running">Running</option>
+      <option value="success">Success</option>
+      <option value="failed">Failed</option>
+    </select></div>
+  </div>
+</div></div>
+
+<div class="card"><div class="card-body p-0">
+  <table class="table table-sm table-hover mb-0" id="jobs-table">
+    <thead class="table-light"><tr>
+      <th>ID</th><th>Job</th><th>By</th><th>Status</th>
+      <th>Started</th><th>Completed</th><th>Items</th><th>Progress / Error</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+</div></div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+let _state = { page: 1, page_size: 50 };
+
+async function load() {
+  const p = new URLSearchParams({ page: _state.page, page_size: _state.page_size });
+  const j = document.getElementById("filter-job").value;
+  const s = document.getElementById("filter-status").value;
+  if (j) p.set("job_name", j);
+  if (s) p.set("status", s);
+  const res = await api("/api/admin/jobs?" + p);
+  if (!res.ok) return;
+  const data = await res.json();
+  document.getElementById("jobs-last-refresh").textContent = new Date().toLocaleTimeString();
+  const tbody = document.querySelector("#jobs-table tbody");
+  tbody.innerHTML = "";
+  data.items.forEach(r => {
+    const tr = document.createElement("tr");
+    const hasFailed = r.details && r.details.failed > 0;
+    const hasWarnings = r.details && r.details.warnings && r.details.warnings.length > 0;
+
+    const cell = (text, cls) => {
+      const td = document.createElement("td");
+      if (cls) td.className = cls;
+      if (text !== undefined) td.textContent = text;
+      return td;
+    };
+
+    tr.appendChild(cell(r.id));
+    tr.appendChild(cell(r.job_name));
+    tr.appendChild(cell(r.triggered_by || "schedule"));
+
+    const tdStatus = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    if (r.status === "running") {
+      badge.classList.add("bg-primary"); badge.textContent = "running";
+    } else if (r.status === "partial") {
+      badge.classList.add("bg-warning", "text-dark"); badge.textContent = "partial";
+    } else if (r.status === "success" && (hasFailed || hasWarnings)) {
+      badge.classList.add("bg-warning", "text-dark"); badge.textContent = "success (partial)";
+    } else if (r.status === "success") {
+      badge.classList.add("bg-success"); badge.textContent = "success";
+    } else {
+      badge.classList.add("bg-danger"); badge.textContent = "failed";
+    }
+    tdStatus.appendChild(badge);
+    tr.appendChild(tdStatus);
+
+    tr.appendChild(cell(new Date(r.started_at).toLocaleString(), "small"));
+    tr.appendChild(cell(r.completed_at ? new Date(r.completed_at).toLocaleString() : "—", "small"));
+
+    const tdItems = cell(r.items_processed ?? "—", "small");
+    if (hasFailed) {
+      const fs = document.createElement("span");
+      fs.className = "text-danger small";
+      fs.textContent = " (" + r.details.failed + " failed)";
+      tdItems.appendChild(fs);
+    }
+    tr.appendChild(tdItems);
+
+    const tdDetail = document.createElement("td");
+    tdDetail.className = "small";
+    if (r.error_message) {
+      const full = r.error_message;
+      const short = full.slice(0, 200);
+      const span = document.createElement("span");
+      span.className = "text-danger";
+      span.title = full;
+      const textNode = document.createTextNode(short);
+      span.appendChild(textNode);
+      if (full.length > 200) {
+        const expandBtn = document.createElement("button");
+        expandBtn.type = "button";
+        expandBtn.className = "btn btn-link btn-sm p-0 text-danger ms-1";
+        expandBtn.style.cssText = "vertical-align:baseline;font-size:inherit";
+        expandBtn.textContent = "[…]";
+        let expanded = false;
+        expandBtn.addEventListener("click", () => {
+          expanded = !expanded;
+          textNode.textContent = expanded ? full : short;
+          expandBtn.textContent = expanded ? "[collapse]" : "[…]";
+        });
+        span.appendChild(expandBtn);
+      }
+      tdDetail.appendChild(span);
+    } else if (hasWarnings) {
+      const span = document.createElement("span");
+      span.className = "text-warning";
+      r.details.warnings.slice(0, 5).forEach((w, i) => {
+        if (i > 0) span.appendChild(document.createElement("br"));
+        span.appendChild(document.createTextNode(w));
+      });
+      tdDetail.appendChild(span);
+    } else {
+      tdDetail.textContent = r.progress_message || "—";
+    }
+    tr.appendChild(tdDetail);
+
+    tbody.appendChild(tr);
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("backfill-btn").addEventListener("click", async () => {
+    const start = document.getElementById("backfill-start").value;
+    const end   = new Date().toISOString().slice(0, 10);
+    const msg   = document.getElementById("backfill-msg");
+    if (!start) { msg.className = "small text-danger"; msg.textContent = "Start date is required."; return; }
+    if (start >= end) { msg.className = "small text-danger"; msg.textContent = "Start date must be before today."; return; }
+    const btn = document.getElementById("backfill-btn");
+    btn.disabled = true;
+    msg.className = "small text-muted";
+    msg.textContent = "Queuing…";
+    const res = await api("/api/jobs/backfill", {
+      method: "POST",
+      body: JSON.stringify({ start, end }),
+    });
+    btn.disabled = false;
+    if (res.ok) {
+      const d = await res.json();
+      msg.className = "small text-success";
+      msg.textContent = d.message;
+      load();
+    } else {
+      const d = await res.json().catch(() => ({}));
+      msg.className = "small text-danger";
+      msg.textContent = d.detail || "Failed to queue backfill.";
+    }
+  });
+
+  load();
+  ["filter-job","filter-status"].forEach(id => {
+    document.getElementById(id).addEventListener("change", () => { _state.page = 1; load(); });
+  });
+  setInterval(load, 5000);
+});
+</script>
+{% endblock %}

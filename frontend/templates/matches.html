@@ -1,0 +1,716 @@
+{% extends "base.html" %}
+{% block title %}Vulnerabilities &middot; {{ app_name }}{% endblock %}
+{% block content %}
+
+<div class="page-header">
+  <div class="d-flex align-items-center gap-3">
+    <div class="page-header-title">Vulnerabilities</div>
+    <span class="d-flex align-items-center gap-3 font-monospace" id="m-stats" style="font-size:0.78rem">
+      <span id="stat-total"    style="color:var(--text-muted)"   title="Total">—</span>
+      <span id="stat-critical" style="color:var(--sev-critical)" title="Critical">—</span>
+      <span id="stat-high"     style="color:var(--sev-high)"     title="High">—</span>
+      <span id="stat-medium"   style="color:var(--sev-medium)"   title="Medium">—</span>
+      <span id="stat-low"      style="color:var(--sev-low)"      title="Low">—</span>
+      <span id="stat-kev"      style="color:var(--kev-color)"    title="KEV">—</span>
+    </span>
+  </div>
+  <div class="page-header-actions">
+    <button id="clear-filters-btn" class="btn btn-sm btn-outline-secondary d-none">Clear filters</button>
+    <div class="dropdown">
+      <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Columns</button>
+      <ul class="dropdown-menu col-toggle-menu" id="matches-col-menu">
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="epss" checked> EPSS</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="kev" checked> KEV</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="assets" checked> Asset(s)</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="access" checked> Access</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="detected" checked> Detected</label></li>
+      </ul>
+    </div>
+    <button id="export-btn" class="btn btn-sm btn-outline-secondary">Export CSV</button>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-body">
+    <!-- Section kickers — name the three filter clusters so the bar reads as
+         [Search] [Filter by] [Range] at a glance. Sits above the field row. -->
+    <div class="filter-section-row">
+      <span>Search</span>
+      <span>Filter by</span>
+      <span>Range</span>
+    </div>
+    <div class="row g-2 align-items-end">
+      <div class="col-md-3">
+        <div class="d-flex align-items-center gap-1 mb-1"><label class="form-label text-muted small mb-0">Search</label><span class="text-muted" style="font-size:var(--text-xs)">· live</span></div>
+        <input class="form-control" id="filter-q" placeholder="Search all fields&hellip; cve:2016 for ID only, use ; for multiple terms">
+      </div>
+      <div class="col-auto px-0 d-flex"><span class="filter-bar-sep" aria-hidden="true"></span></div>
+      <div class="col-md-2">
+        <label class="form-label text-muted small mb-1">Status</label>
+        <select class="form-select" id="filter-status">
+          <option value="open" selected>Open</option>
+          <option value="wip">WIP</option>
+          <option value="mitigated">Mitigated</option>
+          <option value="false_positive">False positive</option>
+          <option value="accepted_risk">Accepted risk</option>
+          <option value="">All</option>
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label text-muted small mb-1">Severity</label>
+        <select class="form-select" id="filter-severity">
+          <option value="">All</option>
+          <option value="CRITICAL">Critical</option>
+          <option value="HIGH">High</option>
+          <option value="MEDIUM">Medium</option>
+          <option value="LOW">Low</option>
+        </select>
+      </div>
+      <div class="col-md-auto d-flex flex-column justify-content-end pb-1">
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" id="filter-kev">
+          <label class="form-check-label" for="filter-kev">KEV</label>
+        </div>
+        <div class="form-check mt-1">
+          <input class="form-check-input" type="checkbox" id="filter-new">
+          <label class="form-check-label" for="filter-new">NEW</label>
+        </div>
+      </div>
+      <div class="col-auto px-0 d-flex"><span class="filter-bar-sep" aria-hidden="true"></span></div>
+      <div class="col-md-2">
+        <label class="form-label text-muted small mb-1">Published &ge; year</label>
+        <select class="form-select" id="filter-published">
+          <option value="">Any age</option>
+          {% for y in range(current_year(), 2009, -1) %}
+          <option value="{{ y }}">{{ y }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-2">
+        <label class="form-label text-muted small mb-1">Introduced after</label>
+        <input class="form-control" type="date" id="filter-introduced">
+      </div>
+      <div class="col-md-1">
+        <label class="form-label text-muted small mb-1">EPSS min %</label>
+        <input class="form-control" type="number" id="filter-epss" min="0" max="100" step="0.01" placeholder="10">
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Bulk action bar (hidden until rows are selected) -->
+<div id="bulk-bar" class="d-none alert alert-secondary d-flex align-items-center gap-3 mb-2 py-2">
+  <span id="bulk-count" class="small fw-bold"></span>
+  <select class="form-select form-select-sm" id="bulk-status" style="width:auto">
+    <option value="">Change status to&hellip;</option>
+    <option value="open">Open</option>
+    <option value="wip">WIP</option>
+    <option value="mitigated">Mitigated</option>
+    <option value="false_positive">False positive</option>
+    <option value="accepted_risk">Accepted risk</option>
+  </select>
+  <button class="btn btn-sm btn-primary" id="bulk-apply-btn">Apply</button>
+  <button class="btn btn-sm btn-outline-secondary" id="bulk-clear-btn">Clear selection</button>
+</div>
+
+<div class="card">
+  <div class="card-body p-0 overflow-x-auto">
+    <table class="table table-sm table-hover mb-0" id="matches-table">
+      <thead class="table-light"><tr>
+        <th style="width:36px"><input type="checkbox" class="form-check-input" id="select-all"></th>
+        <th class="sortable" data-sort="cve_id">CVE</th>
+        <th class="sortable" data-sort="severity">Severity</th>
+        <th class="sortable" data-sort="epss" data-col="epss">EPSS</th>
+        <th data-col="kev">KEV</th>
+        <th data-col="assets">Asset(s)</th>
+        <th data-col="access">Access</th>
+        <th>Status</th>
+        <th class="sortable" data-sort="detected" data-col="detected">Detected</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="card-footer d-flex justify-content-between">
+    <span id="m-summary" class="text-muted small">—</span>
+    <nav><ul id="m-pag" class="pagination pagination-sm mb-0"></ul></nav>
+  </div>
+</div>
+
+{% endblock %}
+{% block page_modals %}
+<!-- Bulk status confirm modal — must live outside #main-wrap to sit above Bootstrap's modal-backdrop in the root stacking context -->
+<div class="modal fade" id="bulk-confirm-modal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title mb-0">Confirm status change</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-3 small" id="bulk-confirm-msg"></p>
+        <label class="form-label small text-muted mb-1">Comment <span class="text-muted">(optional)</span></label>
+        <textarea class="form-control form-control-sm" id="bulk-notes" rows="3"
+          placeholder="Reason for closing, fix applied, ticket reference…"></textarea>
+      </div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-sm btn-primary" id="bulk-confirm-btn">Apply</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let _s = { page: 1, page_size: 25, sort_by: "detected", sort_dir: "desc" };
+let _loadSeq = 0;
+
+function _showSkeletonTable() {
+  const tbody = document.querySelector("#matches-table tbody");
+  const colWidths = ["24px","100px","72px","55px","38px","110px","78px","72px"];
+  tbody.innerHTML = Array.from({length: 10}, () =>
+    "<tr>" + colWidths.map(w =>
+      "<td><div class='skeleton sk-line' style='width:" + w + "'></div></td>"
+    ).join("") + "</tr>"
+  ).join("");
+}
+
+const FILTER_DEFAULTS = { "filter-q": "", "filter-status": "open", "filter-severity": "", "filter-epss": "", "filter-published": "", "filter-introduced": "", "filter-kev": false, "filter-new": false };
+const CACHE_KEY = "u" + window._uid + "_matches_filters";
+
+function saveFilters() {
+  const v = {
+    "filter-q":          document.getElementById("filter-q").value,
+    "filter-status":     document.getElementById("filter-status").value,
+    "filter-severity":   document.getElementById("filter-severity").value,
+    "filter-epss":       document.getElementById("filter-epss").value,
+    "filter-published":  document.getElementById("filter-published").value,
+    "filter-introduced": document.getElementById("filter-introduced").value,
+    "filter-kev":        document.getElementById("filter-kev").checked,
+    "sort_by":           _s.sort_by,
+    "sort_dir":          _s.sort_dir,
+  };
+  localStorage.setItem(CACHE_KEY, JSON.stringify(v));
+  updateClearBtn(v);
+}
+
+function restoreFilters() {
+  try {
+    const v = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}");
+    if (v["filter-q"]          !== undefined) document.getElementById("filter-q").value          = v["filter-q"];
+    if (v["filter-status"]     !== undefined) document.getElementById("filter-status").value     = v["filter-status"];
+    if (v["filter-severity"]   !== undefined) document.getElementById("filter-severity").value   = v["filter-severity"];
+    if (v["filter-epss"]       !== undefined) document.getElementById("filter-epss").value = v["filter-epss"];
+    if (v["filter-published"]  !== undefined) document.getElementById("filter-published").value  = v["filter-published"];
+    if (v["filter-introduced"] !== undefined) document.getElementById("filter-introduced").value = v["filter-introduced"];
+    if (v["filter-kev"]        !== undefined) document.getElementById("filter-kev").checked      = v["filter-kev"];
+    if (v["sort_by"]           !== undefined) { _s.sort_by = v["sort_by"]; _s.sort_dir = v["sort_dir"] || "desc"; }
+    updateClearBtn(v);
+  } catch (_) {}
+}
+
+function updateClearBtn(v) {
+  const active = Object.keys(FILTER_DEFAULTS).some(k => String(v[k] ?? FILTER_DEFAULTS[k]) !== String(FILTER_DEFAULTS[k]));
+  document.getElementById("clear-filters-btn").classList.toggle("d-none", !active);
+}
+
+function clearFilters() {
+  document.getElementById("filter-q").value          = FILTER_DEFAULTS["filter-q"];
+  document.getElementById("filter-status").value     = FILTER_DEFAULTS["filter-status"];
+  document.getElementById("filter-severity").value   = FILTER_DEFAULTS["filter-severity"];
+  document.getElementById("filter-epss").value        = FILTER_DEFAULTS["filter-epss"];
+  document.getElementById("filter-published").value  = FILTER_DEFAULTS["filter-published"];
+  document.getElementById("filter-introduced").value = FILTER_DEFAULTS["filter-introduced"];
+  document.getElementById("filter-kev").checked      = FILTER_DEFAULTS["filter-kev"];
+  localStorage.removeItem(CACHE_KEY);
+  document.getElementById("clear-filters-btn").classList.add("d-none");
+  _selectAllPages = false;
+  _s.page = 1; load(); loadStats();
+}
+
+// Bulk selection state
+let _selected = new Set();
+// Anchor for shift-click range selection — last row-check the user clicked
+// without shift. Cleared whenever the table re-renders.
+let _shiftAnchor = null;
+// True after the user clicks "Select all N matching filters" in the
+// expand-banner. Drives the bulk-bar label. Resets on filter change.
+let _selectAllPages = false;
+let _totalMatching = 0;
+
+function updateBulkBar() {
+  const bar = document.getElementById("bulk-bar");
+  const count = document.getElementById("bulk-count");
+  const empty = _selected.size === 0;
+  bar.classList.toggle("d-none", empty);
+  bar.classList.toggle("d-flex", !empty);
+  if (!empty) {
+    if (_selectAllPages) {
+      count.textContent = _totalMatching.toLocaleString() + " CVE(s) selected (all matching)";
+    } else {
+      count.textContent = _selected.size.toLocaleString() + " match(es) selected";
+    }
+  }
+  _updateExpandBanner();
+}
+
+// Two-step select-all affordance (mirrors the Intel page): when every row
+// checkbox on the visible page is ticked AND there are more matching CVEs
+// across other pages, surface a banner that lets the user expand
+// selection to "all matching filters" with one click.
+function _updateExpandBanner() {
+  const visible = document.querySelectorAll(".row-check");
+  const visibleChecked = [...visible].filter(c => c.checked).length;
+  const allOnPageChecked = visible.length > 0 && visibleChecked === visible.length;
+  const morePages = _totalMatching > visible.length;
+  const shouldShow = allOnPageChecked && morePages && !_selectAllPages;
+
+  let banner = document.getElementById("matches-expand-banner");
+  if (!shouldShow) {
+    if (banner) banner.classList.add("d-none");
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "matches-expand-banner";
+    banner.className = "alert alert-info py-1 px-3 mb-2 small d-flex align-items-center gap-2";
+    const span = document.createElement("span");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-sm btn-link p-0";
+    btn.id = "matches-expand-btn";
+    btn.addEventListener("click", _expandSelectionToAll);
+    banner.appendChild(span);
+    banner.appendChild(btn);
+    const bar = document.getElementById("bulk-bar");
+    bar.parentNode.insertBefore(banner, bar.nextSibling);
+  }
+  banner.classList.remove("d-none");
+  const span = banner.querySelector("span");
+  span.replaceChildren();
+  span.append("All ");
+  const onPageStrong = document.createElement("strong");
+  onPageStrong.textContent = String(visible.length);
+  span.appendChild(onPageStrong);
+  span.append(" CVEs on this page are selected.");
+  const btn = banner.querySelector("#matches-expand-btn");
+  btn.replaceChildren();
+  btn.append("Select all ");
+  const totalStrong = document.createElement("strong");
+  totalStrong.textContent = _totalMatching.toLocaleString();
+  btn.appendChild(totalStrong);
+  btn.append(" CVEs matching filters");
+}
+
+async function _expandSelectionToAll() {
+  const p = _currentFilterParams();
+  const res = await api("/api/matches/all-ids?" + p);
+  if (!res.ok) { toast("Failed to expand selection", "danger"); return; }
+  const data = await res.json();
+  data.ids.forEach(id => _selected.add(id));
+  _selectAllPages = true;
+  updateBulkBar();
+}
+
+function syncSelectAll() {
+  const all = document.querySelectorAll(".row-check");
+  const hdr = document.getElementById("select-all");
+  if (!hdr || !all.length) return;
+  const checkedCount = [...all].filter(c => c.checked).length;
+  hdr.checked = checkedCount === all.length;
+  hdr.indeterminate = checkedCount > 0 && checkedCount < all.length;
+}
+
+// Show affected assets popover
+function showAssetsPopover(btn, assets) {
+  // Remove any existing popover
+  document.querySelectorAll(".assets-popover").forEach(el => el.remove());
+  const pop = document.createElement("div");
+  pop.className = "assets-popover card shadow position-absolute z-3";
+  pop.style.cssText = "min-width:260px;max-width:380px;font-size:var(--text-sm);";
+  pop.innerHTML = "<div class='card-body py-2 px-3'>"
+    + "<div class='fw-semibold mb-1 small'>Affected assets</div>"
+    + assets.map(a =>
+        "<div class='py-1 border-bottom'><a href='/assets/" + a.id + "' class='text-decoration-none'>" + escapeHtml(a.label) + "</a></div>"
+      ).join("")
+    + "</div>";
+  document.body.appendChild(pop);
+  const r = btn.getBoundingClientRect();
+  pop.style.top  = (r.bottom + window.scrollY + 4) + "px";
+  pop.style.left = (r.left + window.scrollX) + "px";
+  const close = (e) => { if (!pop.contains(e.target) && e.target !== btn) { pop.remove(); document.removeEventListener("click", close); } };
+  setTimeout(() => document.addEventListener("click", close), 0);
+}
+
+function _currentFilterParams() {
+  const p = new URLSearchParams();
+  const q          = document.getElementById("filter-q").value.trim();
+  const status     = document.getElementById("filter-status").value;
+  const sev        = document.getElementById("filter-severity").value;
+  const epss       = document.getElementById("filter-epss").value;
+  const kev        = document.getElementById("filter-kev").checked;
+  const newOnly    = document.getElementById("filter-new").checked;
+  const pub        = document.getElementById("filter-published").value;
+  const introduced = document.getElementById("filter-introduced").value;
+  if (q)          p.set("q", q);
+  if (status)     p.set("status", status);
+  if (sev)        p.set("severity", sev);
+  if (epss)       p.set("epss_min", (parseFloat(epss) / 100).toFixed(4));
+  if (kev)        p.set("kev_only", "true");
+  if (newOnly)    p.set("new_only", "true");
+  if (pub)        p.set("published_after", pub);
+  if (introduced) p.set("introduced_after", introduced);
+  return p;
+}
+
+let _statsSeq = 0;
+async function loadStats() {
+  const p = _currentFilterParams();
+  const statEls = ["stat-total","stat-critical","stat-high","stat-medium","stat-low","stat-kev"]
+    .map(id => document.getElementById(id));
+  statEls.forEach(el => { if (el) el.style.opacity = "0.4"; });
+  const seq = ++_statsSeq;
+  const res = await api("/api/matches/stats?" + p);
+  statEls.forEach(el => { if (el) el.style.opacity = ""; });
+  if (seq !== _statsSeq) return;
+  if (!res.ok) return;
+  const d = await res.json();
+  document.getElementById("stat-total").textContent    = d.total.toLocaleString();
+  document.getElementById("stat-critical").textContent = d.critical.toLocaleString();
+  document.getElementById("stat-high").textContent     = d.high.toLocaleString();
+  document.getElementById("stat-medium").textContent   = d.medium.toLocaleString();
+  document.getElementById("stat-low").textContent      = d.low.toLocaleString();
+  document.getElementById("stat-kev").textContent      = d.kev.toLocaleString();
+}
+
+async function load() {
+  const p = new URLSearchParams({ page: _s.page, page_size: _s.page_size });
+  const q          = document.getElementById("filter-q").value.trim();
+  const status     = document.getElementById("filter-status").value;
+  const sev        = document.getElementById("filter-severity").value;
+  const epss       = document.getElementById("filter-epss").value;
+  const kev        = document.getElementById("filter-kev").checked;
+  const newOnly    = document.getElementById("filter-new").checked;
+  const pub        = document.getElementById("filter-published").value;
+  const introduced = document.getElementById("filter-introduced").value;
+  if (q)          p.set("q", q);
+  if (status)     p.set("status", status);
+  if (sev)        p.set("severity", sev);
+  if (epss)       p.set("epss_min", (parseFloat(epss) / 100).toFixed(4));
+  if (kev)        p.set("kev_only", "true");
+  if (newOnly)    p.set("new_only", "true");
+  if (pub)        p.set("published_after", pub);
+  if (introduced) p.set("introduced_after", introduced);
+  if (_s.sort_by) { p.set("sort_by", _s.sort_by); p.set("sort_dir", _s.sort_dir); }
+  const seq = ++_loadSeq;
+  _showSkeletonTable();
+  const res = await api("/api/matches/by-cve?" + p);
+  if (seq !== _loadSeq) return;
+  if (!res.ok) return;
+  const data = await res.json();
+  _shiftAnchor = null;
+  const tbody = document.querySelector("#matches-table tbody");
+  tbody.innerHTML = "";
+  const _24hAgo = new Date(Date.now() - 24 * 3600 * 1000);
+  const _toUtc = s => s ? new Date(s.endsWith('Z') ? s : s + 'Z') : null;
+  data.items.forEach(m => {
+    const tr = document.createElement("tr");
+    const allChecked = m.match_ids.every(id => _selected.has(id));
+    const isNew = m.detected_at && _toUtc(m.detected_at) > _24hAgo;
+    const newBadge = isNew ? "<span class='badge badge-new ms-1'>NEW</span>" : "";
+    const assetCell = m.asset_count === 1
+      ? "<a href='/assets/" + m.assets[0].id + "'>" + escapeHtml(m.assets[0].label) + "</a>"
+      : "<button class='btn btn-sm btn-outline-secondary py-0 assets-btn' data-ids='" + JSON.stringify(m.assets).replace(/'/g, "&#39;") + "'>" + m.asset_count + " assets</button>";
+    const epssCell = m.epss_score != null
+      ? window.epssBadgeHtml(m.epss_score, { bare: true })
+      : "<span class='text-muted'>—</span>";
+    const statusLabels = { open: "Open", wip: "WIP", mitigated: "Mitigated", false_positive: "False positive", accepted_risk: "Accepted risk" };
+    tr.innerHTML =
+      "<td><input type='checkbox' class='form-check-input row-check' data-ids='" + m.match_ids.join(",") + "'" + (allChecked ? " checked" : "") + "></td>" +
+      "<td><a href='#' data-cve='" + m.cve_id + "'>" + m.cve_id + "</a>" + newBadge + "</td>" +
+      "<td>" + severityBadge(m.severity) + "</td>" +
+      "<td data-col='epss'>" + epssCell + "</td>" +
+      "<td data-col='kev'>" + (m.is_kev ? "<span class='badge kev-badge'>KEV</span>" : "") + "</td>" +
+      "<td data-col='assets'>" + assetCell + "</td>" +
+      "<td data-col='access' class='text-xs text-muted'>" + (cvssAccessLabel(m.cvss_v3_vector) || "—") + "</td>" +
+      "<td><span class='status-" + m.status + "'>" + (statusLabels[m.status] || m.status) + "</span></td>" +
+      "<td data-col='detected' class='text-xs text-muted'>" + new Date(m.detected_at).toLocaleDateString() + "</td>";
+    tbody.appendChild(tr);
+    const rowCheck = tr.querySelector(".row-check");
+    const applyRowSelection = (cb) => {
+      const ids = cb.dataset.ids.split(",").map(Number);
+      ids.forEach(id => { if (cb.checked) _selected.add(id); else _selected.delete(id); });
+    };
+    rowCheck.addEventListener("click", (e) => {
+      // The checkbox toggles its own ``checked`` between mousedown and the
+      // click event we receive, so e.target.checked already reflects the
+      // NEW state we should propagate to the range.
+      if (e.shiftKey && _shiftAnchor && _shiftAnchor !== rowCheck) {
+        const all = Array.from(document.querySelectorAll(".row-check"));
+        const i = all.indexOf(_shiftAnchor);
+        const j = all.indexOf(rowCheck);
+        if (i >= 0 && j >= 0) {
+          const [lo, hi] = i < j ? [i, j] : [j, i];
+          const want = rowCheck.checked;
+          for (let k = lo; k <= hi; k++) {
+            if (all[k].checked !== want) {
+              all[k].checked = want;
+              applyRowSelection(all[k]);
+            }
+          }
+        }
+      } else {
+        applyRowSelection(rowCheck);
+      }
+      _shiftAnchor = rowCheck;
+      updateBulkBar();
+      syncSelectAll();
+    });
+    const ab = tr.querySelector(".assets-btn");
+    if (ab) ab.addEventListener("click", (e) => {
+      e.stopPropagation();
+      showAssetsPopover(ab, JSON.parse(ab.dataset.ids));
+    });
+  });
+  if (!data.items.length) {
+    const _f = (id) => document.getElementById(id);
+    const hasFilters = (_f("filter-q").value
+      || _f("filter-severity").value
+      || _f("filter-status").value !== "open"
+      || _f("filter-kev").checked
+      || _f("filter-epss").value
+      || _f("filter-published").value
+      || _f("filter-introduced").value);
+    if (hasFilters) {
+      window.renderEmptyState(tbody, {
+        icon: "search",
+        title: "No vulnerabilities match your filters",
+        sub: "Try adjusting severity, status, or other filter criteria",
+        cta: { label: "Clear filters", variant: "outline-secondary",
+               onClick: clearFilters },
+        colspan: 8,
+      });
+    } else {
+      window.renderEmptyState(tbody, {
+        icon: "shield",
+        title: "No vulnerabilities found",
+        sub: "Run a scan to check your assets against the latest CVE database",
+        cta: { label: "Run scan now", variant: "primary",
+               onClick: () => document.getElementById("scan-now-btn")?.click() },
+        colspan: 8,
+      });
+    }
+  }
+  _totalMatching = data.total;
+  const summary = document.getElementById("m-summary");
+  if (data.total === 0) {
+    summary.textContent = "0 CVEs";
+  } else {
+    const start = (data.page - 1) * data.page_size + 1;
+    const end = start + data.items.length - 1;
+    summary.textContent = start + "–" + end + " of " + data.total + " CVE(s) · page " + data.page;
+  }
+  tbody.classList.remove("fade-in");
+  void tbody.offsetWidth;
+  tbody.classList.add("fade-in");
+  renderPag(data);
+  updateMatchSortHeaders();
+  syncSelectAll();
+  _updateExpandBanner();
+}
+
+function updateMatchSortHeaders() {
+  document.querySelectorAll("#matches-table th.sortable").forEach(th => {
+    th.classList.remove("sort-asc", "sort-desc");
+    if (th.dataset.sort === _s.sort_by) {
+      th.classList.add(_s.sort_dir === "desc" ? "sort-desc" : "sort-asc");
+    }
+  });
+}
+
+function renderPag(data) {
+  window.renderPagination("m-pag", data, {
+    hideIfSingle: false,
+    onPage: (p) => { _s.page = p; load(); },
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  restoreFilters();
+  load();
+  loadStats();
+
+  window._onScanComplete = function () { _s.page = 1; load(); loadStats(); };
+
+  // Sortable column headers
+  document.querySelectorAll("#matches-table th.sortable").forEach(th => {
+    th.addEventListener("click", () => {
+      const col = th.dataset.sort;
+      if (_s.sort_by === col) {
+        _s.sort_dir = _s.sort_dir === "asc" ? "desc" : "asc";
+      } else {
+        _s.sort_by = col;
+        _s.sort_dir = col === "detected" ? "desc" : "asc";
+      }
+      _s.page = 1;
+      saveFilters();
+      load();
+    });
+  });
+
+  // Filter change resets the "select all matching" mode — the previous
+  // expansion no longer corresponds to the new filter set.
+  const _onFilterChange = () => {
+    _selectAllPages = false;
+    saveFilters();
+    _s.page = 1;
+    load();
+    loadStats();
+  };
+  let _qTimer;
+  document.getElementById("filter-q").addEventListener("input", () => {
+    clearTimeout(_qTimer);
+    _qTimer = setTimeout(_onFilterChange, 300);
+  });
+  ["filter-status","filter-severity","filter-published","filter-introduced","filter-kev","filter-new"].forEach(id => {
+    document.getElementById(id).addEventListener("change", _onFilterChange);
+  });
+  document.getElementById("filter-epss").addEventListener("change", _onFilterChange);
+
+  document.getElementById("clear-filters-btn").addEventListener("click", clearFilters);
+
+  // Export CSV — selected rows only if any are selected, otherwise all matching filters
+  document.getElementById("export-btn").addEventListener("click", async () => {
+    if (_selected.size > 0) {
+      // POST selected IDs, receive blob
+      const res = await api("/api/matches/export/selected", {
+        method: "POST",
+        body: JSON.stringify({ ids: Array.from(_selected) }),
+      });
+      if (!res.ok) { toast("Export failed", "danger"); return; }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "vulnerabilities.csv";
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
+    } else {
+      // GET all matching filters
+      const p = new URLSearchParams();
+      const q          = document.getElementById("filter-q").value.trim();
+      const status     = document.getElementById("filter-status").value;
+      const sev        = document.getElementById("filter-severity").value;
+      const epss       = document.getElementById("filter-epss").value;
+      const kev        = document.getElementById("filter-kev").checked;
+      const newOnly    = document.getElementById("filter-new").checked;
+      const pub        = document.getElementById("filter-published").value;
+      const introduced = document.getElementById("filter-introduced").value;
+      if (q)          p.set("q", q);
+      if (status)     p.set("status", status);
+      if (sev)        p.set("severity", sev);
+      if (epss)       p.set("epss_min", (parseFloat(epss) / 100).toFixed(4));
+      if (kev)        p.set("kev_only", "true");
+      if (newOnly)    p.set("new_only", "true");
+      if (pub)        p.set("published_after", pub);
+      if (introduced) p.set("introduced_after", introduced);
+      window.location.href = "/api/matches/export?" + p;
+    }
+  });
+
+  // Select-all (header checkbox): selects only the visible page. If the
+  // user wants to extend to all matching filters, the expand-banner
+  // surfaces a one-click affordance to do so.
+  document.getElementById("select-all").addEventListener("change", (e) => {
+    if (!e.target.checked) {
+      _selected.clear();
+      _selectAllPages = false;
+      document.querySelectorAll(".row-check").forEach(cb => cb.checked = false);
+      updateBulkBar();
+      return;
+    }
+    document.querySelectorAll(".row-check").forEach(cb => {
+      cb.checked = true;
+      const ids = cb.dataset.ids.split(",").map(Number);
+      ids.forEach(id => _selected.add(id));
+    });
+    updateBulkBar();
+  });
+
+  // Clear selection
+  document.getElementById("bulk-clear-btn").addEventListener("click", () => {
+    _selected.clear();
+    _selectAllPages = false;
+    document.querySelectorAll(".row-check").forEach(cb => cb.checked = false);
+    document.getElementById("select-all").checked = false;
+    document.getElementById("bulk-status").value = "";
+    updateBulkBar();
+  });
+
+  // Apply bulk status — show confirm modal first
+  document.getElementById("bulk-apply-btn").addEventListener("click", () => {
+    const newStatus = document.getElementById("bulk-status").value;
+    if (!newStatus) { toast("Select a status first", "warning"); return; }
+    if (!_selected.size) { toast("No rows selected", "warning"); return; }
+    document.getElementById("bulk-confirm-msg").textContent =
+      `Change ${_selected.size.toLocaleString()} match(es) to "${newStatus}".`;
+    document.getElementById("bulk-notes").value = "";
+    bootstrap.Modal.getOrCreateInstance(document.getElementById("bulk-confirm-modal")).show();
+  });
+
+  document.getElementById("bulk-confirm-btn").addEventListener("click", async () => {
+    const newStatus = document.getElementById("bulk-status").value;
+    const notes     = document.getElementById("bulk-notes").value.trim();
+    bootstrap.Modal.getInstance(document.getElementById("bulk-confirm-modal")).hide();
+
+    const body = { ids: [..._selected], status: newStatus };
+    if (notes) body.notes = notes;
+
+    const res = await api("/api/matches/bulk-update", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (res.ok) {
+      toast(d.message || "Updated", "success");
+      _selected.clear();
+      _selectAllPages = false;
+      document.getElementById("bulk-status").value = "";
+      document.getElementById("select-all").checked = false;
+      updateBulkBar();
+      _s.page = 1; load(); loadStats();
+    } else {
+      toast(d.detail || "Failed", "danger");
+    }
+  });
+
+  // Column visibility toggle
+  (function () {
+    const STORE_KEY = "matches_col_vis";
+    const table = document.getElementById("matches-table");
+    const menu = document.getElementById("matches-col-menu");
+    if (!table || !menu) return;
+    function applyVisibility(col, visible) {
+      table.classList.toggle("hide-col-" + col, !visible);
+    }
+    function save() {
+      const state = {};
+      menu.querySelectorAll("input[data-col]").forEach(cb => { state[cb.dataset.col] = cb.checked; });
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    }
+    function loadVis() {
+      try {
+        const state = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+        menu.querySelectorAll("input[data-col]").forEach(cb => {
+          if (cb.dataset.col in state) cb.checked = state[cb.dataset.col];
+          applyVisibility(cb.dataset.col, cb.checked);
+        });
+      } catch (_) {}
+    }
+    menu.querySelectorAll("input[data-col]").forEach(cb => {
+      cb.addEventListener("change", () => { applyVisibility(cb.dataset.col, cb.checked); save(); });
+    });
+    loadVis();
+  })();
+});
+</script>
+{% endblock %}

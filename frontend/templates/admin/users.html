@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block title %}Users &middot; Admin{% endblock %}
+{% block content %}
+
+<div class="page-header">
+  <div class="page-header-title">Users</div>
+  <div class="page-header-actions">
+    <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#new-user-modal">Add user</button>
+  </div>
+</div>
+
+<div class="card"><div class="card-body p-0">
+  <table class="table table-sm table-hover mb-0" id="users-table">
+    <thead class="table-light"><tr>
+      <th>ID</th><th>Username</th><th>Email</th><th>Role</th>
+      <th>Status</th><th>Last login</th><th></th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+</div></div>
+
+{% endblock %}
+{% block page_modals %}
+<div class="modal fade" id="new-user-modal" tabindex="-1"><div class="modal-dialog">
+  <div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title">New user</h5>
+      <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body">
+      <form id="new-user-form">
+        <div class="mb-2"><label class="form-label">Username</label>
+          <input class="form-control" name="username" required></div>
+        <div class="mb-2"><label class="form-label">Email</label>
+          <input class="form-control" name="email" type="email"></div>
+        <div class="mb-2"><label class="form-label">Role</label>
+          <select class="form-select" name="role" id="new-user-role">
+            <option value="analyst">Analyst</option>
+            <option value="admin" id="opt-admin" class="d-none">Admin</option>
+          </select></div>
+      </form>
+      <div id="temp-pw" class="alert alert-info d-none"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+      <button class="btn btn-primary" id="save-user-btn">Create</button>
+    </div>
+  </div>
+</div></div>
+
+<div class="modal fade" id="reset-pw-confirm-modal" tabindex="-1"><div class="modal-dialog modal-dialog-centered modal-sm">
+  <div class="modal-content">
+    <div class="modal-header py-2"><h6 class="modal-title mb-0">Reset password?</h6>
+      <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body small">A new temporary password will be generated. The user must change it on next login.</div>
+    <div class="modal-footer py-2">
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+      <button type="button" class="btn btn-sm btn-primary" id="reset-pw-confirm-btn">Reset</button>
+    </div>
+  </div>
+</div></div>
+
+<div class="modal fade" id="reset-pw-modal" tabindex="-1"><div class="modal-dialog modal-sm">
+  <div class="modal-content">
+    <div class="modal-header"><h5 class="modal-title">Password reset</h5>
+      <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body">
+      <div id="reset-pw-result" class="alert alert-info"></div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+    </div>
+  </div>
+</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const _isSuperadmin = window._role === "superadmin";
+
+function roleBadge(role) {
+  const labels = { superadmin: "admin#", admin: "admin$", analyst: "analyst" };
+  const colors  = { superadmin: "bg-danger", admin: "bg-danger", analyst: "bg-secondary" };
+  return "<span class='badge " + (colors[role] || "bg-secondary") + "'>" + (labels[role] || role) + "</span>";
+}
+
+function canAct(u) {
+  if (u.id === window._uid) return false;
+  if (u.role === "superadmin") return false;
+  if (u.role === "admin" && !_isSuperadmin) return false;
+  return true;
+}
+
+async function load() {
+  const res = await api("/api/admin/users");
+  if (!res.ok) return;
+  const rows = await res.json();
+  const tbody = document.querySelector("#users-table tbody");
+  tbody.innerHTML = "";
+  rows.forEach(u => {
+    const tr = document.createElement("tr");
+    const actions = canAct(u)
+      ? "<button class='btn btn-sm btn-outline-secondary' data-act='reset' data-id='" + u.id + "'>Reset PW</button> " +
+        "<button class='btn btn-sm btn-outline-" + (u.is_active ? "warning" : "success") + "' data-act='toggle' data-id='" + u.id + "' data-active='" + u.is_active + "'>" +
+          (u.is_active ? "Deactivate" : "Activate") + "</button>"
+      : "<span class='text-muted small'>—</span>";
+    tr.innerHTML =
+      "<td>" + u.id + "</td>" +
+      "<td>" + window.escapeHtml(u.username) + (u.id === window._uid ? " <span class='badge bg-info text-dark'>you</span>" : "") + "</td>" +
+      "<td>" + window.escapeHtml(u.email || "—") + "</td>" +
+      "<td>" + roleBadge(u.role) + "</td>" +
+      "<td>" + (u.is_active ? "<span class='badge bg-success'>active</span>" : "<span class='badge bg-warning text-dark'>inactive</span>") + "</td>" +
+      "<td class='small'>" + (u.last_login_at ? new Date(u.last_login_at).toLocaleString() : "never") + "</td>" +
+      "<td>" + actions + "</td>";
+    tbody.appendChild(tr);
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  // Show admin option for all admins (superadmin option never exposed)
+  document.getElementById("opt-admin").classList.remove("d-none");
+
+  load();
+  document.getElementById("save-user-btn").addEventListener("click", async () => {
+    const f = document.getElementById("new-user-form");
+    const body = { username: f.username.value, email: f.email.value || null, role: f.role.value };
+    const res = await api("/api/admin/users", { method: "POST", body: JSON.stringify(body) });
+    if (res.ok) {
+      const d = await res.json();
+      const box = document.getElementById("temp-pw");
+      box.innerHTML = "User created. Temporary password: <code id='new-temp-pw-code'></code>"
+        + " <button class='btn btn-sm btn-outline-secondary py-0 px-2 copy-pw-btn' data-src='new-temp-pw-code' type='button'>Copy</button>"
+        + "<br><small class='text-muted'>Share via secure channel; user must change on first login.</small>";
+      document.getElementById("new-temp-pw-code").textContent = d.temp_password;
+      box.classList.remove("d-none");
+      f.reset();
+      load();
+    } else {
+      const d = await res.json().catch(() => ({}));
+      toast(d.detail || "Failed", "danger");
+    }
+  });
+  // Copy-to-clipboard for temp passwords (delegated — buttons created dynamically)
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest(".copy-pw-btn");
+    if (!btn) return;
+    const src = document.getElementById(btn.dataset.src);
+    if (!src) return;
+    navigator.clipboard.writeText(src.textContent).then(() => {
+      const orig = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = orig; }, 2000);
+    });
+  });
+
+  let _resetPwTargetId = null;
+  document.getElementById("reset-pw-confirm-btn").addEventListener("click", async () => {
+    bootstrap.Modal.getInstance(document.getElementById("reset-pw-confirm-modal")).hide();
+    if (!_resetPwTargetId) return;
+    const r = await api("/api/admin/users/" + _resetPwTargetId + "/reset-password", { method: "POST" });
+    _resetPwTargetId = null;
+    if (r.ok) {
+      const d = await r.json();
+      const resultEl = document.getElementById("reset-pw-result");
+      resultEl.innerHTML = "Temporary password: <code id='reset-temp-pw-code'></code>"
+        + " <button class='btn btn-sm btn-outline-secondary py-0 px-2 copy-pw-btn' data-src='reset-temp-pw-code' type='button'>Copy</button>"
+        + "<br><small class='text-muted'>Share via secure channel; user must change on first login.</small>";
+      document.getElementById("reset-temp-pw-code").textContent = d.temp_password;
+      bootstrap.Modal.getOrCreateInstance(document.getElementById("reset-pw-modal")).show();
+      load();
+    } else { const d = await r.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
+  });
+
+  document.querySelector("#users-table tbody").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    const id = btn.dataset.id;
+    if (btn.dataset.act === "reset") {
+      _resetPwTargetId = id;
+      bootstrap.Modal.getOrCreateInstance(document.getElementById("reset-pw-confirm-modal")).show();
+    } else if (btn.dataset.act === "toggle") {
+      const isActive = btn.dataset.active === "true";
+      const r = await api("/api/admin/users/" + id, {
+        method: "PUT", body: JSON.stringify({ is_active: !isActive }),
+      });
+      if (r.ok) { toast("Updated", "success"); load(); }
+      else { const d = await r.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
+    }
+  });
+});
+</script>
+{% endblock %}

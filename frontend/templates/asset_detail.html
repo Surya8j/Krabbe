@@ -1,0 +1,231 @@
+{% extends "base.html" %}
+{% block title %}Asset {{ asset_id }} &middot; {{ app_name }}{% endblock %}
+{% block content %}
+
+<div class="page-header">
+  <div class="page-header-title" id="asset-title">Asset</div>
+  <div class="page-header-actions">
+    <button class="btn btn-sm btn-outline-secondary" id="edit-btn">Edit</button>
+    <button class="btn btn-sm btn-outline-secondary" id="rescan-btn">Re-check</button>
+    <button class="btn btn-sm btn-outline-danger" id="decommission-btn">Decommission</button>
+    <a href="/assets" class="btn btn-sm btn-outline-secondary">Back</a>
+  </div>
+</div>
+
+<!-- Details — full width, 2-column field grid -->
+<div class="card mb-3">
+  <div class="card-header">Details</div>
+  <div class="card-body" id="asset-details">Loading…</div>
+</div>
+
+<!-- Component CPEs — full width -->
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>Component CPEs</span>
+    <button class="btn btn-sm btn-outline-primary" id="add-component-btn">+ Add component</button>
+  </div>
+  <div class="card-body p-0">
+    <table class="table table-sm mb-0" id="components-table">
+      <thead class="table-light">
+        <tr><th>Label</th><th>CPE string</th><th>Version type</th><th>CVEs</th><th style="width:40px"></th></tr>
+      </thead>
+      <tbody id="components-tbody">
+        <tr id="components-empty-row"><td colspan="5" class="text-muted small py-3 text-center">
+          No component CPEs. Add the Linux kernel, OpenSSL, or other software running on this asset to get additional CVE matches.
+        </td></tr>
+      </tbody>
+    </table>
+    <!-- Inline add form (hidden by default) -->
+    <div class="border-top p-3 d-none" id="add-component-form">
+      <div class="row g-2 align-items-end">
+        <div class="col-md-5 position-relative">
+          <label class="form-label small mb-1">Software <span class="text-danger">*</span></label>
+          <input class="form-control form-control-sm" id="comp-cpe-search" autocomplete="off"
+                 placeholder="Search — e.g. openssl, linux kernel">
+          <div class="dropdown-menu w-100" id="comp-cpe-results" style="max-height:260px;overflow:auto"></div>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label small mb-1">Version <span class="text-danger">*</span></label>
+          <input class="form-control form-control-sm" id="comp-version" placeholder="e.g. 3.0.1">
+        </div>
+        <div class="col-md-4 d-flex gap-2 align-items-end">
+          <button class="btn btn-sm btn-primary" id="comp-save-btn">Add</button>
+          <button class="btn btn-sm btn-outline-secondary" id="comp-cancel-btn">Cancel</button>
+        </div>
+      </div>
+      <div class="mt-2">
+        <button class="btn btn-link btn-sm text-muted p-0" id="comp-advanced-toggle" type="button" style="font-size:var(--text-xs);text-decoration:none">▾ Advanced options</button>
+      </div>
+      <div class="row g-2 mt-1 d-none" id="comp-advanced-row">
+        <div class="col-md-3">
+          <label class="form-label small mb-1">Version type</label>
+          <select class="form-select form-select-sm" id="comp-version-type">
+            <option value="semantic">semantic (X.Y.Z)</option>
+            <option value="windows">windows (22h2 / 23h2 / 1909)</option>
+            <option value="ubuntu">ubuntu (20.04)</option>
+            <option value="year_based">year-based (SQL Server)</option>
+            <option value="java">java (8u202 / 11.0.2)</option>
+            <option value="rhel">rhel (8.5)</option>
+            <option value="custom">custom (no comparison)</option>
+          </select>
+        </div>
+        <div class="col-md-5">
+          <label class="form-label small mb-1">Custom label <span class="text-muted">(optional)</span></label>
+          <input class="form-control form-control-sm" id="comp-label" placeholder="e.g. Linux Kernel">
+        </div>
+      </div>
+      <div class="text-muted small mt-2" id="comp-cpe-preview" style="display:none">
+        CPE: <code id="comp-cpe-preview-text"></code>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Affecting CVEs — full width -->
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+    <span>Affecting CVEs</span>
+    <div class="d-flex align-items-center gap-2">
+      <div id="sev-summary" class="d-flex gap-2 small"></div>
+      <input class="form-control form-control-sm" id="match-q" placeholder="Search CVEs… (cve:2016 for ID only)" style="width:260px" autocomplete="off">
+      <select class="form-select form-select-sm" id="match-status-filter" style="width:auto">
+        <option value="">All statuses</option>
+        <option value="open" selected>Open</option>
+        <option value="wip">WIP</option>
+        <option value="mitigated">Mitigated</option>
+        <option value="false_positive">False positive</option>
+        <option value="accepted_risk">Accepted risk</option>
+      </select>
+    </div>
+  </div>
+  <div class="card-body p-0">
+    <table class="table table-sm table-hover mb-0" id="matches-table">
+      <thead class="table-light">
+        <tr>
+          <th>CVE</th><th>Severity</th><th>KEV</th>
+          <th>Confidence</th><th>Access</th><th>Status</th><th>Detected</th><th></th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <div id="matches-empty" class="text-center text-muted py-4 small d-none">No vulnerabilities match the current filter.</div>
+  </div>
+  <div class="card-footer d-flex justify-content-between align-items-center">
+    <span id="matches-summary" class="text-muted small"></span>
+    <nav><ul id="matches-pag" class="pagination pagination-sm mb-0"></ul></nav>
+  </div>
+</div>
+
+<!-- Version history — full width, at the bottom -->
+<div class="card mb-3">
+  <div class="card-header">Version history</div>
+  <div class="card-body p-0">
+    <table class="table table-sm mb-0" id="history-table">
+      <thead class="table-light">
+        <tr><th>Version</th><th>Period</th><th>By</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</div>
+
+<input type="hidden" id="asset-id" value="{{ asset_id }}">
+{% endblock %}
+{% block page_modals %}
+<div class="modal fade" id="edit-asset-modal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title">Edit asset</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <form id="edit-asset-form">
+          <div class="mb-3 position-relative">
+            <label class="form-label">Search CPE catalog
+              <span class="text-muted small">(type 2+ chars; pick to autofill vendor / product / CPE)</span></label>
+            <input class="form-control" id="edit-cpe-search" autocomplete="off"
+                   placeholder="e.g. apache http">
+            <div class="dropdown-menu w-100" id="edit-cpe-results" style="max-height:300px; overflow:auto"></div>
+          </div>
+          <div class="row g-2">
+            <div class="col-md-6"><label class="form-label">Vendor</label>
+              <input class="form-control" name="vendor" required></div>
+            <div class="col-md-6"><label class="form-label">Product</label>
+              <input class="form-control" name="product" required></div>
+            <div class="col-md-4"><label class="form-label">Version</label>
+              <input class="form-control" name="version_friendly" required></div>
+            <div class="col-md-4"><label class="form-label">Version type</label>
+              <select class="form-select" name="version_type" required>
+                <option value="semantic">semantic (X.Y.Z)</option>
+                <option value="windows">windows (22h2 / 23h2 / 1909)</option>
+                <option value="ubuntu">ubuntu (20.04)</option>
+                <option value="year_based">year-based (SQL Server)</option>
+                <option value="java">java (8u202 / 11.0.2)</option>
+                <option value="rhel">rhel (8.5)</option>
+                <option value="custom">custom (no comparison)</option>
+              </select></div>
+            <div class="col-md-4"><label class="form-label">Hostname</label>
+              <input class="form-control" name="hostname"></div>
+            <div class="col-md-6"><label class="form-label">IP address</label>
+              <input class="form-control" name="ip_address"></div>
+            <div class="col-md-3"><label class="form-label">Asset type</label>
+              <select class="form-select" name="asset_type_code">
+                <option value="">—</option>
+                <option value="server">Server</option>
+                <option value="application">Application</option>
+                <option value="network_device">Network Device</option>
+                <option value="database">Database</option>
+                <option value="endpoint">Endpoint</option>
+                <option value="container">Container</option>
+                <option value="cloud_service">Cloud Service</option>
+              </select></div>
+            <div class="col-md-3"><label class="form-label">Criticality</label>
+              <select class="form-select" name="criticality_code">
+                <option value="">—</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select></div>
+            <div class="col-md-12"><label class="form-label">CPE string</label>
+              <input class="form-control font-monospace small" name="cpe_string"
+                     placeholder="cpe:2.3:a:vendor:product:version:*:*:*:*:*:*:*"></div>
+            <div class="col-12"><label class="form-label">Notes</label>
+              <textarea class="form-control" name="notes" rows="2"></textarea></div>
+            <div class="col-12"><label class="form-label">Tags <span class="text-muted small">(comma-separated)</span></label>
+              <input class="form-control" name="tags" placeholder="e.g. production, linux, critical-infra"></div>
+            <div class="col-12"><label class="form-label">Change reason (recorded in version history if version changed)</label>
+              <input class="form-control" name="change_reason" placeholder="e.g., monthly patch, vendor upgrade"></div>
+          </div>
+          <div id="edit-asset-msg" class="alert mt-3 d-none"></div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-primary" id="save-edit-btn">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% include "_match_modal.html" %}
+
+<!-- Decommission confirm modal -->
+<div class="modal fade" id="decomm-confirm-modal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-sm">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title mb-0">Decommission asset?</h6>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body small">This asset will no longer be scanned for vulnerabilities. You can reactivate it later from the asset list.</div>
+      <div class="modal-footer py-2">
+        <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="button" class="btn btn-sm btn-danger" id="decomm-confirm-btn">Decommission</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/js/asset_detail.js?v={{ sv }}" defer></script>
+{% endblock %}

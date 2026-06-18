@@ -1,0 +1,294 @@
+{% extends "base.html" %}
+{% block title %}Dashboard &middot; {{ app_name }}{% endblock %}
+{% block content %}
+
+<div class="page-header">
+  <div>
+    <div class="page-header-title">Dashboard</div>
+  </div>
+  <span id="last-sync-text" class="text-muted text-xs">Loading…</span>
+</div>
+
+<div id="dash-warnings" class="mb-3" style="display:none"></div>
+
+<!-- Stat bar: five tinted "chip" clusters, each mirroring the summary
+     strip of its source page so the dashboard is a single read of the
+     four data surfaces (assets, open vulnerabilities, intel feed, GHSA
+     feed) plus the 7-day trend. Background tints (~20% opacity over the
+     card bg) give each chip its own identity. -->
+<div class="card mb-3">
+  <div class="card-body py-3 px-4">
+    <div class="d-flex align-items-stretch flex-wrap gap-2 justify-content-between">
+
+      <!-- Assets — single count, sourced from /api/dashboard/overview -->
+      <div class="dash-stat-group dash-stat-group-assets">
+        <div class="dash-stat-group-title">Assets</div>
+        <div class="dash-stat-group-row">
+          <div class="dash-stat-item">
+            <span class="dash-stat-label">Total</span>
+            <span class="dash-stat-value" id="kpi-assets">—</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Vulnerabilities — open-only, mirrors the Vulnerabilities page
+           default filter (/api/matches/stats?status=open). -->
+      <div class="dash-stat-group dash-stat-group-vulns">
+        <div class="dash-stat-group-title">Vulnerabilities</div>
+        <div class="dash-stat-group-row">
+          <div class="dash-stat-item">
+            <span class="dash-stat-label">Total</span>
+            <span class="dash-stat-value" id="kpi-vuln-total">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-critical">Critical</span>
+            <span class="dash-stat-value stat-critical" id="kpi-vuln-critical">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-high">High</span>
+            <span class="dash-stat-value stat-high" id="kpi-vuln-high">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-medium">Medium</span>
+            <span class="dash-stat-value stat-medium" id="kpi-vuln-medium">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-low">Low</span>
+            <span class="dash-stat-value stat-low" id="kpi-vuln-low">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-kev">KEV</span>
+            <span class="dash-stat-value stat-kev" id="kpi-vuln-kev">—</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Intel — page-default filters (90-day window, exclude unknown).
+           /api/news/stats with no params. -->
+      <div class="dash-stat-group dash-stat-group-intel">
+        <div class="dash-stat-group-title">Intel</div>
+        <div class="dash-stat-group-row">
+          <div class="dash-stat-item">
+            <span class="dash-stat-label">Total</span>
+            <span class="dash-stat-value" id="kpi-intel-total">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-critical">Critical</span>
+            <span class="dash-stat-value stat-critical" id="kpi-intel-critical">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-high">High</span>
+            <span class="dash-stat-value stat-high" id="kpi-intel-high">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-medium">Medium</span>
+            <span class="dash-stat-value stat-medium" id="kpi-intel-medium">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-low">Low</span>
+            <span class="dash-stat-value stat-low" id="kpi-intel-low">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-kev">KEV</span>
+            <span class="dash-stat-value stat-kev" id="kpi-intel-kev">—</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- GHSA — /api/github/stats with no params. No KEV field (GHSA
+           advisories don't carry KEV flags). -->
+      <div class="dash-stat-group dash-stat-group-ghsa">
+        <div class="dash-stat-group-title">GHSA</div>
+        <div class="dash-stat-group-row">
+          <div class="dash-stat-item">
+            <span class="dash-stat-label">Total</span>
+            <span class="dash-stat-value" id="kpi-ghsa-total">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-critical">Critical</span>
+            <span class="dash-stat-value stat-critical" id="kpi-ghsa-critical">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-high">High</span>
+            <span class="dash-stat-value stat-high" id="kpi-ghsa-high">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-medium">Medium</span>
+            <span class="dash-stat-value stat-medium" id="kpi-ghsa-medium">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label stat-low">Low</span>
+            <span class="dash-stat-value stat-low" id="kpi-ghsa-low">—</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Trend — 7d vs prev 7d detection volume. Always reflects "now"
+           regardless of the heatmap year selector. -->
+      <div class="dash-stat-group dash-stat-group-trend">
+        <div class="dash-stat-group-title">7d vs prev</div>
+        <div class="dash-stat-group-row">
+          <div class="dash-stat-item">
+            <span class="dash-stat-label">Trend</span>
+            <span class="dash-stat-value" id="kpi-trend">—</span>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- Detections heatmap — GitHub-contributions style. 7 rows (Sun-Sat) ×
+     ~53 columns (weeks), one cell per day, colour-tier by daily count.
+     Year selector picks a calendar year; trend stat above is computed
+     independently against today's last 14 days so it remains current
+     regardless of which historical year is on screen. -->
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>Detections</span>
+    <select id="timeline-year" class="form-select form-select-sm" style="width:5.5rem"></select>
+  </div>
+  <div class="card-body">
+    <div id="heatmap-timeline" class="heatmap-wrap"></div>
+  </div>
+</div>
+
+<div class="card mb-3">
+  <div class="card-header">CVE Publications by Month</div>
+  <div class="card-body">
+    <div id="cve-publish-wrap" style="position:relative;width:100%;">
+      <canvas id="chart-cve-publish"></canvas>
+    </div>
+  </div>
+</div>
+
+<div class="gap-2 mb-3" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch">
+  <!-- Watchlist hits -->
+  <div style="display:flex;min-width:0">
+    <div class="card flex-fill d-flex flex-column" style="min-height:0">
+      <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
+        <span>Watchlist hits</span>
+        <a href="/news" class="text-xs text-muted text-decoration-none">View all →</a>
+      </div>
+      <div id="wl-hits-body" class="flex-fill" style="overflow-y:auto;min-height:0">
+        <div class="text-center text-muted py-4 text-sm" id="wl-hits-placeholder">Loading…</div>
+      </div>
+    </div>
+  </div>
+  <!-- Top CVEs -->
+  <div style="display:flex;min-width:0">
+    <div class="card flex-fill d-flex flex-column" style="min-height:0">
+      <div class="card-header flex-shrink-0">Top affecting CVEs</div>
+      <div class="card-body p-0 flex-fill" style="overflow-y:auto;min-height:0">
+        <table class="table table-sm table-hover mb-0" id="top-cves-table">
+          <thead class="table-light">
+            <tr>
+              <th>CVE</th>
+              <th>Severity</th>
+              <th>KEV</th>
+              <th class="text-end">EPSS</th>
+              <th class="text-end">Assets</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <!-- Access vector hierarchy — read-only legend.
+       Rows = how the attacker reaches the target (CVSS AV), columns = the
+       creds they need (CVSS PR). Colour scale reuses --sev-* tokens. -->
+  <div style="display:flex;min-width:0">
+    <div class="card flex-fill access-legend-card d-flex flex-column" style="min-height:0">
+      <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
+        <span>Access vector hierarchy</span>
+        <span class="text-muted text-xs">Attacker × creds</span>
+      </div>
+      <div class="card-body flex-fill d-flex justify-content-center align-items-center" style="min-height:0">
+        <table class="access-legend" aria-label="Access vector severity grid — rows are CVSS Access Vector, columns are Privileges Required, cell color indicates effective threat tier.">
+          <thead>
+            <tr>
+              <th></th>
+              <th scope="col">Anon</th>
+              <th scope="col">User</th>
+              <th scope="col">Sudo</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Remote</th>
+              <td class="tier-1">remote.anon</td>
+              <td class="tier-2">remote.user</td>
+              <td class="tier-3">remote.sudo</td>
+            </tr>
+            <tr>
+              <th scope="row">Adjacent</th>
+              <td class="tier-2">adjacent.anon</td>
+              <td class="tier-3">adjacent.user</td>
+              <td class="tier-4">adjacent.sudo</td>
+            </tr>
+            <tr>
+              <th scope="row">Local</th>
+              <td class="tier-3">local.anon</td>
+              <td class="tier-3">local.user</td>
+              <td class="tier-4">local.sudo</td>
+            </tr>
+            <tr>
+              <th scope="row">Physical</th>
+              <td class="tier-4">physical.anon</td>
+              <td class="tier-4">physical.user</td>
+              <td class="tier-4">physical.sudo</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Operational signals row: New KEV hits (left) + Job health (right). KEV
+     items are CISA's "actively exploited in the wild" set; surfacing the
+     ones that newly matched the fleet in the last 7 days gives operators a
+     priority queue for the day. Job health catches the failure mode where
+     the page looks fine but a nightly job has been silently failing. -->
+<div class="gap-2 mb-3" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch">
+  <div style="display:flex;min-width:0">
+    <div class="card flex-fill d-flex flex-column" style="min-height:0">
+      <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
+        <span>New KEV hits</span>
+        <span class="text-muted text-xs">Actively exploited — last 7d</span>
+      </div>
+      <div id="new-kev-body" class="flex-fill" style="overflow-y:auto;min-height:0">
+        <div class="text-center text-muted py-4 text-sm" id="new-kev-placeholder">Loading…</div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;min-width:0">
+    <div class="card flex-fill d-flex flex-column" style="min-height:0">
+      <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
+        <span>Job health</span>
+        <span class="text-muted text-xs">Last run of each tracked job</span>
+      </div>
+      <div class="card-body p-0 flex-fill" style="min-height:0">
+        <table class="table table-sm mb-0" id="job-health-table">
+          <thead class="table-light">
+            <tr>
+              <th>Job</th>
+              <th>Status</th>
+              <th class="text-end">Items</th>
+              <th class="text-end">When</th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="4" class="text-muted text-center py-3 text-sm">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+<script src="/static/js/dashboard.js?v={{ sv }}" defer></script>
+{% endblock %}

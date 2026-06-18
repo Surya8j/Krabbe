@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block title %}Audit Log &middot; Admin{% endblock %}
+{% block content %}
+
+<div class="page-header"><div class="page-header-title">Audit Log</div></div>
+
+<div class="card mb-3"><div class="card-body">
+  <div class="row g-2">
+    <div class="col-md-3"><input class="form-control" id="f-actor" placeholder="Actor username"></div>
+    <div class="col-md-3"><input class="form-control" id="f-action" placeholder="Action prefix"></div>
+    <div class="col-md-3"><input class="form-control" id="f-resource" placeholder="Resource type"></div>
+  </div>
+</div></div>
+
+<div class="card"><div class="card-body p-0">
+  <table class="table table-sm mb-0" id="audit-table">
+    <thead class="table-light"><tr>
+      <th>When</th><th>Actor</th><th>Action</th><th>Resource</th><th>IP</th><th>Details</th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+</div></div>
+
+{% endblock %}
+{% block page_modals %}
+<div class="modal fade" id="audit-detail-modal" tabindex="-1"><div class="modal-dialog modal-lg">
+  <div class="modal-content">
+    <div class="modal-header py-2">
+      <h6 class="modal-title mb-0">Audit Details</h6>
+      <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+    </div>
+    <div class="modal-body p-2">
+      <pre id="audit-detail-pre" class="mb-0" style="max-height:60vh;overflow:auto;font-size:0.8rem;white-space:pre-wrap;word-break:break-all"></pre>
+    </div>
+    <div class="modal-footer py-2">
+      <button type="button" class="btn btn-sm btn-outline-secondary" id="audit-detail-copy-btn">Copy</button>
+      <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
+    </div>
+  </div>
+</div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function load() {
+  const p = new URLSearchParams({ page: 1, page_size: 100 });
+  const a = document.getElementById("f-actor").value; if (a) p.set("actor", a);
+  const ac = document.getElementById("f-action").value; if (ac) p.set("action", ac);
+  const r = document.getElementById("f-resource").value; if (r) p.set("resource_type", r);
+  const res = await api("/api/admin/audit?" + p);
+  if (!res.ok) return;
+  const data = await res.json();
+  const tbody = document.querySelector("#audit-table tbody");
+  tbody.replaceChildren();
+  data.items.forEach(row => {
+    const tr = document.createElement("tr");
+
+    const tdWhen = document.createElement("td"); tdWhen.className = "small";
+    tdWhen.textContent = new Date(row.created_at).toLocaleString();
+    tr.appendChild(tdWhen);
+
+    const tdActor = document.createElement("td");
+    tdActor.textContent = row.actor_username || "—";
+    tr.appendChild(tdActor);
+
+    const tdAction = document.createElement("td");
+    const code = document.createElement("code"); code.className = "small";
+    code.textContent = row.action;
+    tdAction.appendChild(code);
+    tr.appendChild(tdAction);
+
+    const tdRes = document.createElement("td"); tdRes.className = "small";
+    tdRes.textContent = (row.resource_type || "") + (row.resource_id ? "/" + row.resource_id : "");
+    tr.appendChild(tdRes);
+
+    const tdIp = document.createElement("td"); tdIp.className = "small";
+    tdIp.textContent = row.ip_address || "—";
+    tr.appendChild(tdIp);
+
+    const tdDetail = document.createElement("td");
+    if (row.details && Object.keys(row.details).length > 0) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-link btn-sm p-0";
+      btn.style.fontSize = "inherit";
+      btn.textContent = "View";
+      btn.addEventListener("click", () => {
+        document.getElementById("audit-detail-pre").textContent = JSON.stringify(row.details, null, 2);
+        bootstrap.Modal.getOrCreateInstance(document.getElementById("audit-detail-modal")).show();
+      });
+      tdDetail.appendChild(btn);
+    } else {
+      tdDetail.textContent = "—";
+    }
+    tr.appendChild(tdDetail);
+
+    tbody.appendChild(tr);
+  });
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  load();
+  let t;
+  ["f-actor","f-action","f-resource"].forEach(id => {
+    document.getElementById(id).addEventListener("input", () => {
+      clearTimeout(t); t = setTimeout(load, 300);
+    });
+  });
+  document.getElementById("audit-detail-copy-btn").addEventListener("click", () => {
+    const text = document.getElementById("audit-detail-pre").textContent;
+    navigator.clipboard.writeText(text).then(() => {
+      const btn = document.getElementById("audit-detail-copy-btn");
+      const orig = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = orig; }, 2000);
+    });
+  });
+});
+</script>
+{% endblock %}

@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Virtual envs
+.venv/
+venv/
+env/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Env / secrets
+.env
+.env.local
+*.pem
+*.key
+
+# Local logs
+logs/
+*.log
+
+# Alembic local override
+backend/alembic/versions/*.local.py
+
+# Docker
+.dockerignore.local
+
+# Editor / agent local state
+.claude/
+
+# Local scratch / research artifacts (not part of the project)
+exploit
+exploit_v2.c
+test_catchall
+test_catchall.c
+*.out
+a.out

@@ -1,0 +1,40 @@
+<div class="modal fade" id="match-modal" tabindex="-1">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header"><h5 class="modal-title" id="match-cve">CVE</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body">
+        <div id="match-detail-body">Loading…</div>
+        <hr>
+        <form id="match-form">
+          <div class="row g-2">
+            <div class="col-md-6"><label class="form-label">Status</label>
+              <select class="form-select" name="status">
+                <option value="open">Open</option>
+                <option value="wip">WIP</option>
+                <option value="mitigated">Mitigated</option>
+                <option value="false_positive">False positive</option>
+                <option value="accepted_risk">Accepted risk</option>
+              </select></div>
+            <div class="col-md-6"><label class="form-label">Mitigation method</label>
+              <select class="form-select" name="mitigation_method">
+                <option value="">—</option>
+                <option value="patched">Patched</option>
+                <option value="upgraded">Upgraded</option>
+                <option value="removed">Removed</option>
+                <option value="configuration_change">Configuration change</option>
+                <option value="compensating_control">Compensating control</option>
+                <option value="accepted">Accepted as risk</option>
+              </select></div>
+            <div class="col-12"><label class="form-label">Notes</label>
+              <textarea class="form-control" name="notes" rows="3"></textarea></div>
+          </div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button class="btn btn-primary" id="save-match-btn">Save</button>
+      </div>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.local
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.coverage
+.idea
+.vscode
+*.md
+!CVE_THREAT_HUNTER_SPEC.md
+logs
+backend/alembic/versions/*.local.py
