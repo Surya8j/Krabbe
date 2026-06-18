@@ -152,6 +152,15 @@ Once you're logged in as the admin you created:
 4. **Review matches** — open vulnerabilities appear with severity, EPSS score, and
    KEV status, so you can triage by real-world risk first.
 
+## Branding
+
+The app ships with a neutral placeholder logo. To use your own, replace
+`frontend/static/favicon.svg` with your SVG (or a PNG — update the references in
+`frontend/templates/base.html` and `frontend/templates/login.html` if you change
+the filename/extension). It's used for the browser favicon, the sidebar mark, and
+the login screen. The application name and other branding live in the admin UI at
+`/admin/settings`.
+
 ## Environment Variables
 
 | Variable | Description |
