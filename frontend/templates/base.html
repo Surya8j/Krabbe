@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ app_name }}{% endblock %}</title>
+  <!-- Apply stored theme before render to avoid flash.
+       colorScheme inline style forces light-dark() to resolve correctly from first paint,
+       before any external CSS is parsed (avoids OS-dark-mode bleed when app is in light mode). -->
+  <script>(function(){var t=localStorage.getItem('cve_theme')||'light';document.documentElement.setAttribute('data-bs-theme',t);document.documentElement.setAttribute('data-theme',t);document.documentElement.style.colorScheme=t;})();</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link href="/static/css/oat.min.css" rel="stylesheet">
+  <link href="/static/css/compat.css?v={{ sv }}" rel="stylesheet">
+  <link href="/static/css/style.css?v={{ sv }}" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+</head>
+<body class="{% if user %}has-sidebar{% else %}no-auth{% endif %}">
+
+{% if user %}
+<!-- ── Sidebar ─────────────────────────────────────────────────────────── -->
+<div id="sidebar">
+  <div class="sidebar-header">
+    <img src="/static/favicon.svg" alt="" class="sidebar-logo">
+    <span class="sidebar-brand">{{ app_name }}</span>
+  </div>
+
+  <nav class="sidebar-nav">
+    <!-- Main nav -->
+    <a href="/dashboard" class="sidebar-item" data-label="Dashboard">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M1 1h6v6H1V1zm0 8h6v6H1V9zm8-8h6v6H9V1zm0 8h6v6H9V9z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Dashboard</span>
+    </a>
+    <a href="/assets" class="sidebar-item" data-label="Assets">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M1 2.5A1.5 1.5 0 0 1 2.5 1h11A1.5 1.5 0 0 1 15 2.5v3A1.5 1.5 0 0 1 13.5 7h-11A1.5 1.5 0 0 1 1 5.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h11a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-11zm10 1a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1zm-1.5 0a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1zM1 9.5A1.5 1.5 0 0 1 2.5 8h11A1.5 1.5 0 0 1 15 9.5v3A1.5 1.5 0 0 1 13.5 14h-11A1.5 1.5 0 0 1 1 12.5v-3zm1.5-.5a.5.5 0 0 0-.5.5v3a.5.5 0 0 0 .5.5h11a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-11zm10 1a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1zm-1.5 0a.5.5 0 1 1 0 1 .5.5 0 0 1 0-1z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Assets</span>
+    </a>
+    <a href="/matches" class="sidebar-item" data-label="Vulnerabilities">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 .5a.5.5 0 0 1 .45.28l7 14A.5.5 0 0 1 15 15H1a.5.5 0 0 1-.45-.72l7-14A.5.5 0 0 1 8 .5zM8 1.72 1.67 14h12.66L8 1.72zM7.5 6v3.5a.5.5 0 0 0 1 0V6a.5.5 0 0 0-1 0zm.5 5.5a.5.5 0 1 0 0 1 .5.5 0 0 0 0-1z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Vulnerabilities</span>
+    </a>
+    <a href="/news" class="sidebar-item" data-label="CVE Intel">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M0 2.5A1.5 1.5 0 0 1 1.5 1h11A1.5 1.5 0 0 1 14 2.5v.5H0v-.5zM0 4h14v9.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 0 13.5V4zm3 2.5a.5.5 0 0 0 0 1h8a.5.5 0 0 0 0-1H3zm0 2a.5.5 0 0 0 0 1h8a.5.5 0 0 0 0-1H3zm0 2a.5.5 0 0 0 0 1h5a.5.5 0 0 0 0-1H3z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">CVE Intel</span>
+    </a>
+    <a href="/github" class="sidebar-item" data-label="GitHub Advisories">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">GitHub Advisories</span>
+    </a>
+
+    {% if user.role in ('admin', 'superadmin') %}
+    <div class="sidebar-section">Admin</div>
+    <a href="/admin/users" class="sidebar-item" data-label="Users">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M15 14s1 0 1-1-1-4-5-4-5 3-5 4 1 1 1 1h8zm-7.978-1A.261.261 0 0 1 7 12.996c.001-.264.167-1.03.76-1.72C8.312 10.629 9.282 10 11 10c1.717 0 2.687.63 3.24 1.276.593.69.758 1.457.76 1.72l-.008.002-.014.002H7.022zM11 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm3-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM6.936 9.28a5.88 5.88 0 0 0-1.23-.247A7.35 7.35 0 0 0 5 9c-4 0-5 3-5 4 0 .667.333 1 1 1h4.216A2.238 2.238 0 0 1 5 13c0-1.01.377-2.042 1.09-2.904.243-.294.526-.569.846-.816zM4.92 10A5.493 5.493 0 0 0 4 13H1c0-.26.164-1.03.76-1.724.545-.636 1.492-1.256 3.16-1.275zM1.5 5.5a3 3 0 1 1 6 0 3 3 0 0 1-6 0zm3-2a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Users</span>
+    </a>
+    <a href="/admin/settings" class="sidebar-item" data-label="Settings">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 4.754a3.246 3.246 0 1 0 0 6.492 3.246 3.246 0 0 0 0-6.492zM5.754 8a2.246 2.246 0 1 1 4.492 0 2.246 2.246 0 0 1-4.492 0z"/>
+          <path d="M9.796 1.343c-.527-1.79-3.065-1.79-3.592 0l-.094.319a.873.873 0 0 1-1.255.52l-.292-.16c-1.64-.892-3.433.902-2.54 2.541l.159.292a.873.873 0 0 1-.52 1.255l-.319.094c-1.79.527-1.79 3.065 0 3.592l.319.094a.873.873 0 0 1 .52 1.255l-.16.292c-.892 1.64.901 3.434 2.541 2.54l.292-.159a.873.873 0 0 1 1.255.52l.094.319c.527 1.79 3.065 1.79 3.592 0l.094-.319a.873.873 0 0 1 1.255-.52l.292.16c1.64.893 3.434-.902 2.54-2.541l-.159-.292a.873.873 0 0 1 .52-1.255l.319-.094c1.79-.527 1.79-3.065 0-3.592l-.319-.094a.873.873 0 0 1-.52-1.255l.16-.292c.893-1.64-.902-3.433-2.541-2.54l-.292.159a.873.873 0 0 1-1.255-.52l-.094-.319zm-2.633.283c.246-.835 1.428-.835 1.674 0l.094.319a1.873 1.873 0 0 0 2.693 1.115l.291-.16c.764-.415 1.6.42 1.184 1.185l-.159.292a1.873 1.873 0 0 0 1.116 2.692l.318.094c.835.246.835 1.428 0 1.674l-.319.094a1.873 1.873 0 0 0-1.115 2.693l.16.291c.415.764-.42 1.6-1.185 1.184l-.291-.159a1.873 1.873 0 0 0-2.693 1.116l-.094.318c-.246.835-1.428.835-1.674 0l-.094-.319a1.873 1.873 0 0 0-2.692-1.115l-.292.16c-.764.415-1.6-.42-1.184-1.185l.159-.291A1.873 1.873 0 0 0 1.945 8.93l-.319-.094c-.835-.246-.835-1.428 0-1.674l.319-.094A1.873 1.873 0 0 0 3.06 4.474l-.16-.292c-.415-.764.42-1.6 1.185-1.184l.292.159a1.873 1.873 0 0 0 2.692-1.115l.094-.319z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Settings</span>
+    </a>
+    <a href="/admin/schedule" class="sidebar-item" data-label="Schedule">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M8 3.5a.5.5 0 0 0-1 0V9a.5.5 0 0 0 .252.434l3.5 2a.5.5 0 0 0 .496-.868L8 8.71V3.5z"/>
+          <path d="M8 16A8 8 0 1 0 8 0a8 8 0 0 0 0 16zm7-8A7 7 0 1 1 1 8a7 7 0 0 1 14 0z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Schedule</span>
+    </a>
+    <a href="/admin/jobs" class="sidebar-item" data-label="Jobs">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0zM1 8a7 7 0 1 0 14 0A7 7 0 0 0 1 8zm6.146-2.854a.5.5 0 0 1 .708 0l2 2a.5.5 0 0 1 0 .708l-2 2a.5.5 0 0 1-.708-.708L8.793 8 7.146 6.354a.5.5 0 0 1 0-.708z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Jobs</span>
+    </a>
+    <a href="/admin/audit" class="sidebar-item" data-label="Audit Log">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"/>
+          <path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3zM4.5 7a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1h-7zm0 2a.5.5 0 0 0 0 1h7a.5.5 0 0 0 0-1h-7zm0 2a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1h-4z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Audit Log</span>
+    </a>
+    <a href="/admin/sessions" class="sidebar-item" data-label="Sessions">
+      <span class="sidebar-icon">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M0 8a4 4 0 0 1 7.465-2H14a.5.5 0 0 1 .354.146l1.5 1.5a.5.5 0 0 1 0 .708l-1.5 1.5a.5.5 0 0 1-.708 0L13 9.207l-.646.647a.5.5 0 0 1-.708 0L11 9.207l-.646.647a.5.5 0 0 1-.708 0L9 9.207l-.646.647A.5.5 0 0 1 8 10h-.535A4 4 0 0 1 0 8zm4-3a3 3 0 1 0 2.712 4.285A.5.5 0 0 1 7.163 9h.63l.853-.854a.5.5 0 0 1 .708 0l.646.647.646-.647a.5.5 0 0 1 .708 0l.646.647.646-.647a.5.5 0 0 1 .708 0l.646.647.793-.793-1-1h-6.63a.5.5 0 0 1-.451-.285A3 3 0 0 0 4 5zm0 3a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Sessions</span>
+    </a>
+    {% endif %}
+  </nav>
+
+  <!-- Sidebar footer: theme toggle + user -->
+  <div class="sidebar-footer">
+    <button id="theme-toggle" class="sidebar-item" data-label="Appearance" title="Toggle appearance" aria-pressed="false" aria-label="Toggle dark mode">
+      <span class="sidebar-icon">
+        <svg id="theme-icon-moon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M6 .278a.77.77 0 0 1 .08.858 7.2 7.2 0 0 0-.878 3.46c0 4.021 3.278 7.277 7.318 7.277.527 0 1.04-.055 1.533-.16a.787.787 0 0 1 .81.316.733.733 0 0 1-.031.893A8.35 8.35 0 0 1 8.344 16C3.734 16 0 12.286 0 7.71 0 4.266 2.114 1.312 5.124.06A.75.75 0 0 1 6 .278z"/>
+        </svg>
+        <svg id="theme-icon-sun" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" class="d-none">
+          <path d="M8 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6m0 1a4 4 0 1 0 0-8 4 4 0 0 0 0 8M8 0a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 0m0 13a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-1 0v-2A.5.5 0 0 1 8 13m8-5a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2a.5.5 0 0 1 .5.5M3 8a.5.5 0 0 1-.5.5h-2a.5.5 0 0 1 0-1h2A.5.5 0 0 1 3 8m10.657-5.657a.5.5 0 0 1 0 .707l-1.414 1.415a.5.5 0 1 1-.707-.708l1.414-1.414a.5.5 0 0 1 .707 0m-9.193 9.193a.5.5 0 0 1 0 .707L3.05 13.657a.5.5 0 0 1-.707-.707l1.414-1.414a.5.5 0 0 1 .707 0m9.193 2.121a.5.5 0 0 1-.707 0l-1.414-1.414a.5.5 0 0 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .707M4.464 4.465a.5.5 0 0 1-.707 0L2.343 3.05a.5.5 0 1 1 .707-.707l1.414 1.414a.5.5 0 0 1 0 .707"/>
+        </svg>
+      </span>
+      <span class="sidebar-label">Appearance</span>
+    </button>
+
+    <div class="dropdown">
+      <button class="sidebar-item dropdown-toggle" data-bs-toggle="dropdown"
+              data-label="{{ user.username }}"
+              aria-expanded="false">
+        <span class="sidebar-icon">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M11 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/>
+            <path fill-rule="evenodd" d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8zm8-7a7 7 0 0 0-5.468 11.37C3.242 11.226 4.805 10 8 10s4.757 1.225 5.468 2.37A7 7 0 0 0 8 1z"/>
+          </svg>
+        </span>
+        <span class="sidebar-label">{{ user.username }}</span>
+      </button>
+      <ul class="dropdown-menu">
+        <li><span class="dropdown-header">{{ user.username }}</span></li>
+        <li><a class="dropdown-item" href="/change-password">Change password</a></li>
+        <li><hr class="dropdown-divider"></li>
+        <li><a class="dropdown-item" href="#" id="logout-link">Sign out</a></li>
+      </ul>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- ── Main wrapper ────────────────────────────────────────────────────── -->
+<div id="main-wrap">
+  {% if user %}
+  <header id="toolbar">
+    <!-- Sidebar toggle -->
+    <button id="sidebar-toggle" class="tb-icon-btn" title="Toggle sidebar" aria-label="Toggle sidebar">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+        <path d="M2.5 4a.5.5 0 0 1 0-1h11a.5.5 0 0 1 0 1h-11zm0 4a.5.5 0 0 1 0-1h11a.5.5 0 0 1 0 1h-11zm0 4a.5.5 0 0 1 0-1h11a.5.5 0 0 1 0 1h-11z"/>
+      </svg>
+    </button>
+
+    <!-- Breadcrumb -->
+    <div id="toolbar-breadcrumb"></div>
+
+    <div class="toolbar-divider"></div>
+
+    <!-- Scan controls -->
+    <div id="scan-progress-wrap" class="d-none">
+      <div id="scan-progress-row">
+        <span id="scan-step-badge" class="d-none"></span>
+        <div id="scan-progress-bar-track"><div id="scan-progress-bar"></div></div>
+      </div>
+      <span id="scan-status-text" title=""></span>
+    </div>
+    <button id="scan-now-btn" class="btn btn-primary btn-sm">
+      <span id="scan-now-spinner" class="spinner-border spinner-inline d-none me-1" role="status"></span>
+      <span id="scan-now-label">Scan Now</span>
+    </button>
+    <button id="scan-cancel-btn" class="btn btn-sm btn-outline-danger d-none">Cancel</button>
+
+    <!-- Right-side controls -->
+    <div class="ms-auto d-flex align-items-center gap-2">
+      <!-- Search trigger -->
+      <button id="search-trigger" class="tb-icon-btn" title="Search (⌘K)" aria-label="Global search">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.099zm-5.242 1.656a5.5 5.5 0 1 1 0-11 5.5 5.5 0 0 1 0 11z"/>
+        </svg>
+      </button>
+
+      <!-- Row density toggle -->
+      <button id="density-toggle" class="tb-icon-btn" title="Row density" aria-label="Toggle row density">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+          <path d="M0 2.5A.5.5 0 0 1 .5 2h15a.5.5 0 0 1 0 1H.5a.5.5 0 0 1-.5-.5zm0 4A.5.5 0 0 1 .5 6h15a.5.5 0 0 1 0 1H.5a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h15a.5.5 0 0 1 0 1H.5a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h15a.5.5 0 0 1 0 1H.5a.5.5 0 0 1-.5-.5z"/>
+        </svg>
+      </button>
+
+      <div class="toolbar-divider"></div>
+
+      <span id="ist-clock"></span>
+
+      <!-- Notifications -->
+      <div class="dropdown" id="notif-dropdown-item">
+        <button class="tb-icon-btn position-relative" data-bs-toggle="dropdown"
+                id="notif-toggle" aria-expanded="false" title="Notifications">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M8 16a2 2 0 0 0 2-2H6a2 2 0 0 0 2 2M8 1.918l-.797.161A4 4 0 0 0 4 6c0 .628-.134 2.197-.459 3.742-.16.767-.376 1.566-.663 2.258h10.244c-.287-.692-.502-1.49-.663-2.258C12.134 8.197 12 6.628 12 6a4 4 0 0 0-3.203-3.92zM14.22 12c.223.447.481.801.78 1H1c.299-.199.557-.553.78-1C2.68 10.2 3 6.88 3 6c0-2.42 1.72-4.44 4.005-4.901a1 1 0 1 1 1.99 0A5 5 0 0 1 13 6c0 .88.32 4.2 1.22 6"/>
+          </svg>
+          <span id="notif-badge" class="position-absolute badge rounded-pill bg-danger d-none"
+                style="top:3px;right:2px;font-size:var(--text-2xs);padding:2px 4px;min-width:14px;text-align:center"></span>
+        </button>
+        <div class="dropdown-menu dropdown-menu-end p-0" style="min-width:300px;max-width:360px" id="notif-menu">
+          <div class="px-3 py-2 border-bottom d-flex justify-content-between align-items-center">
+            <span class="fw-semibold" style="font-size:var(--text-sm)">Notifications</span>
+            <span class="text-muted" style="font-size:var(--text-xs)">last 7 days</span>
+          </div>
+          <ul class="list-unstyled mb-0" id="notif-list" style="max-height:360px;overflow-y:auto">
+            <li><div class="px-3 py-3 text-muted" style="font-size:var(--text-sm)">Loading…</div></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </header>
+  <!-- Scan arc: lives outside #toolbar so its backdrop-filter can't drag
+       the GPU layer into a repaint on every poll tick. Pinned with
+       position:fixed at the bottom edge of the toolbar. -->
+  <div id="scan-arc" aria-hidden="true"></div>
+  {% endif %}
+
+  <!-- Alert banner -->
+  {% if user %}
+  <div id="alert-banner" class="d-none" role="alert" aria-live="polite">
+    <div class="container-fluid d-flex align-items-center gap-2 px-4 py-2" style="font-size:var(--text-sm)">
+      <span id="alert-banner-icon" style="flex-shrink:0">⚠</span>
+      <span id="alert-banner-text" class="flex-grow-1"></span>
+      <a href="/admin/jobs" class="text-white text-decoration-underline ms-2" style="white-space:nowrap;opacity:0.85">View jobs ↗</a>
+      <button type="button" id="alert-banner-close" class="btn-close ms-2" style="filter:invert(1);font-size:var(--text-2xs);opacity:0.7" aria-label="Dismiss"></button>
+    </div>
+  </div>
+  {% endif %}
+
+  <main class="app-main{% if user %} container-fluid{% endif %}">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer>
+    {{ footer_text }}
+    {% if support_email %} &middot; <a href="mailto:{{ support_email }}">{{ support_email }}</a>{% endif %}
+  </footer>
+</div>
+
+{% block page_modals %}{% endblock %}
+
+{% if user %}
+<!-- Global search modal -->
+<div id="search-overlay" role="dialog" aria-modal="true" aria-label="Search">
+  <div id="search-modal">
+    <div id="search-input-wrap">
+      <svg width="17" height="17" viewBox="0 0 16 16" fill="currentColor">
+        <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001c.03.04.062.078.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1.007 1.007 0 0 0-.115-.099zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0z"/>
+      </svg>
+      <input id="search-q" type="text" placeholder="Search assets, CVEs, pages…" autocomplete="off" spellcheck="false">
+      <span id="search-hint">ESC</span>
+    </div>
+    <div id="search-results">
+      <div id="search-empty" class="d-none">No results</div>
+    </div>
+    <div id="search-footer">
+      <span class="search-kbd"><kbd>↑↓</kbd> navigate</span>
+      <span class="search-kbd"><kbd>↵</kbd> open</span>
+      <span class="search-kbd"><kbd>ESC</kbd> close</span>
+    </div>
+  </div>
+</div>
+
+<!-- Shared CVE detail modal -->
+<div class="modal fade" id="cve-detail-modal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="cve-detail-title">CVE</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body" id="cve-detail-body">Loading…</div>
+      <div class="modal-footer">
+        <button id="cve-detail-ignore-btn" class="btn btn-outline-warning btn-sm me-auto d-none">Ignore</button>
+        <a id="cve-detail-nvd-link" class="btn btn-outline-secondary btn-sm" target="_blank" rel="noopener">View on NVD ↗</a>
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<script>window._uid = {% if user %}{{ user.id|tojson }}{% else %}0{% endif %}; window._role = {% if user %}{{ user.role|tojson }}{% else %}""{% endif %}; window._username = {% if user %}{{ user.username|tojson }}{% else %}""{% endif %};</script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
+<script src="/static/js/oat.min.js" defer></script>
+<script src="/static/js/app.js?v={{ sv }}" defer></script>
+
+<!-- Sidebar collapse -->
+{% if user %}
+<script>
+(function () {
+  const SIDEBAR_KEY = 'sidebar_collapsed';
+  if (localStorage.getItem(SIDEBAR_KEY) === '1') {
+    document.body.classList.add('sidebar-collapsed');
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    const btn = document.getElementById('sidebar-toggle');
+    if (btn) {
+      btn.addEventListener('click', function () {
+        const collapsed = document.body.classList.toggle('sidebar-collapsed');
+        localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0');
+      });
+    }
+
+    // Mark active sidebar item
+    const path = location.pathname;
+    document.querySelectorAll('.sidebar-item[href]').forEach(function (el) {
+      const href = el.getAttribute('href');
+      if (href && (path === href || (href !== '/' && path.startsWith(href)))) {
+        el.classList.add('active');
+      }
+    });
+
+    // User dropdown: sidebar has backdrop-filter which makes position:fixed children
+    // position relative to the sidebar (not viewport), so they still get clipped by
+    // overflow:hidden. Fix: teleport the menu to document.body on open.
+    (function () {
+      const toggle = document.querySelector('.sidebar-footer .dropdown-toggle');
+      if (!toggle) return;
+      toggle.removeAttribute('data-bs-toggle'); // prevent Bootstrap handling
+      const wrapper = toggle.closest('.dropdown');
+      const menu = wrapper.querySelector('.dropdown-menu');
+      let open = false;
+
+      function openMenu() {
+        const r = toggle.getBoundingClientRect();
+        document.body.appendChild(menu);
+        // open upward: bottom edge of menu sits just above the toggle button
+        const fromBottom = window.innerHeight - r.top + 2;
+        menu.style.cssText = 'position:fixed;left:' + r.left + 'px;bottom:' + fromBottom + 'px;display:block;z-index:9999';
+        menu.classList.add('show');
+        open = true;
+        toggle.setAttribute('aria-expanded', 'true');
+      }
+      function closeMenu() {
+        menu.classList.remove('show');
+        menu.style.cssText = '';
+        if (menu.parentNode === document.body) wrapper.appendChild(menu);
+        open = false;
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+
+      toggle.addEventListener('click', function (e) { e.stopPropagation(); open ? closeMenu() : openMenu(); });
+      document.addEventListener('click', function (e) { if (open && !menu.contains(e.target) && e.target !== toggle) closeMenu(); });
+      document.addEventListener('keydown', function (e) { if (open && e.key === 'Escape') closeMenu(); });
+    })();
+  });
+})();
+</script>
+{% endif %}
+
+{% block scripts %}{% endblock %}
+</body>
+</html>

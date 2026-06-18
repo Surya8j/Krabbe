@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Schedule &middot; Admin{% endblock %}
+{% block content %}
+
+<div class="page-header"><div class="page-header-title">Schedule</div></div>
+<p class="text-muted small">Worker reconciles changes within ~60 seconds. Use the Run Now buttons to trigger immediately.</p>
+
+<div id="schedule-list"></div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+async function load() {
+  const res = await api("/api/admin/schedule");
+  if (!res.ok) return;
+  const rows = await res.json();
+  const wrap = document.getElementById("schedule-list");
+  wrap.innerHTML = "";
+  rows.forEach(r => {
+    const card = document.createElement("div");
+    card.className = "card mb-3";
+    card.innerHTML =
+      "<div class='card-body'>" +
+      "<div class='d-flex justify-content-between align-items-start'>" +
+      "<h5 class='mb-3'>" + r.job_name + "</h5>" +
+      "<button class='btn btn-sm btn-primary run-now' data-name='" + r.job_name + "'>Run Now</button>" +
+      "</div>" +
+      "<form data-name='" + r.job_name + "' class='row g-2'>" +
+      "<div class='col-md-2'><div class='form-check mt-2'>" +
+        "<input class='form-check-input' type='checkbox' name='enabled'" + (r.enabled ? " checked" : "") + ">" +
+        "<label class='form-check-label'>Enabled</label></div></div>" +
+      "<div class='col-md-2'><label class='form-label'>Mode</label>" +
+        "<select class='form-select' name='schedule_type'>" +
+        "<option value='daily'" + (r.schedule_type === "daily" ? " selected" : "") + ">Daily at</option>" +
+        "<option value='interval'" + (r.schedule_type === "interval" ? " selected" : "") + ">Every N minutes</option>" +
+        "</select></div>" +
+      "<div class='col-md-2'><label class='form-label'>Time of day</label>" +
+        "<input type='time' class='form-control' name='daily_time' step='60' value='" + (r.daily_time || "").substring(0,5) + "'>" +
+        "</div>" +
+      "<div class='col-md-2'><label class='form-label'>Interval (minutes)</label>" +
+        "<input type='number' class='form-control' name='interval_minutes' min='1' value='" + (r.interval_minutes || "") + "'>" +
+        "</div>" +
+      "<div class='col-md-2'><label class='form-label'>Timezone</label>" +
+        "<input type='text' class='form-control' name='timezone' value='" + r.timezone + "'></div>" +
+      "<div class='col-md-2 d-flex align-items-end'>" +
+        "<button type='button' class='btn btn-primary save-sched'>Save</button></div>" +
+      "</form>" +
+      "<div class='small text-muted mt-2'>Last modified by " + (r.last_modified_by || "—") +
+        " · " + new Date(r.last_modified_at).toLocaleString() + "</div>" +
+      "</div>";
+    wrap.appendChild(card);
+  });
+
+  document.querySelectorAll(".save-sched").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const form = btn.closest("form");
+      const name = form.dataset.name;
+      const body = {
+        enabled: form.enabled.checked,
+        schedule_type: form.schedule_type.value,
+        daily_time: form.daily_time.value || null,
+        interval_minutes: form.interval_minutes.value ? parseInt(form.interval_minutes.value, 10) : null,
+        timezone: form.timezone.value,
+      };
+      const res = await api("/api/admin/schedule/" + encodeURIComponent(name), {
+        method: "PUT", body: JSON.stringify(body),
+      });
+      if (res.ok) toast("Saved " + name, "success");
+      else { const d = await res.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
+    });
+  });
+
+  document.querySelectorAll(".run-now").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const name = btn.dataset.name;
+      if (!confirm("Run " + name + " now?")) return;
+      const res = await api("/api/jobs/run/" + encodeURIComponent(name), { method: "POST" });
+      if (res.status === 409) { const d = await res.json(); toast(d.detail, "warning"); }
+      else if (res.ok) toast(name + " queued", "success");
+      else { const d = await res.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
+    });
+  });
+}
+
+document.addEventListener("DOMContentLoaded", load);
+</script>
+{% endblock %}

@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}Settings &middot; Admin{% endblock %}
+{% block content %}
+
+<div class="page-header"><div class="page-header-title">System Settings</div></div>
+<p class="text-muted small">Operational policy. Some changes apply to the next scheduled run, not in-flight jobs.</p>
+
+<ul class="nav nav-tabs" id="settings-tabs" role="tablist"></ul>
+<div class="tab-content border border-top-0 p-3" id="settings-content"></div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+// Late-bind window.escapeHtml — this inline <script> parses before the
+// deferred app.js executes, so a direct alias would capture `undefined`.
+const escapeHtml = (s) => window.escapeHtml(s);
+
+function inputFor(item) {
+  const v = item.value;
+  if (item.value_type === "bool") {
+    return "<select class='form-select form-select-sm' data-key='" + item.key + "'>"
+      + "<option value='true'" + (v === true ? " selected" : "") + ">true</option>"
+      + "<option value='false'" + (v === false ? " selected" : "") + ">false</option>"
+      + "</select>";
+  }
+  if (item.value_type === "int") {
+    return "<input type='number' class='form-control form-control-sm' data-key='" + item.key + "' value='" + (v ?? 0) + "'>";
+  }
+  if (item.value_type === "string_list" || item.value_type === "json") {
+    return "<input type='text' class='form-control form-control-sm font-monospace small' data-key='" + item.key + "' value='" + escapeHtml(JSON.stringify(v)) + "'>";
+  }
+  if (item.value_type === "text") {
+    return "<textarea class='form-control form-control-sm font-monospace' data-key='" + item.key + "' "
+      + "rows='8' style='resize:vertical;white-space:pre-wrap'>" + escapeHtml(v ?? "") + "</textarea>";
+  }
+  // string / secret
+  const broken = item.decrypt_failed === true;
+  const placeholder = broken
+    ? "(undecryptable — paste a new value to overwrite)"
+    : item.is_secret ? "(unchanged)" : "";
+  const display = item.is_secret ? "" : escapeHtml(v ?? "");
+  const inputType = item.is_secret ? "password" : "text";
+  const extraClass = broken ? " border-warning bg-warning-subtle" : "";
+  return "<input type='" + inputType + "' "
+    + "class='form-control form-control-sm" + extraClass + "' data-key='" + item.key + "' "
+    + "value='" + display + "' placeholder='" + placeholder + "'>";
+}
+
+function parseValue(input, type) {
+  let v = input.value;
+  if (type === "bool") return v === "true";
+  if (type === "int") return parseInt(v, 10);
+  if (type === "string_list" || type === "json") {
+    try { return JSON.parse(v); } catch (e) { throw new Error("Invalid JSON for " + input.dataset.key); }
+  }
+  return v;
+}
+
+async function load() {
+  const res = await api("/api/admin/settings");
+  if (!res.ok) return;
+  const grouped = await res.json();
+  const tabs = document.getElementById("settings-tabs");
+  const content = document.getElementById("settings-content");
+  tabs.innerHTML = ""; content.innerHTML = "";
+  const cats = Object.keys(grouped).sort();
+  cats.forEach((cat, i) => {
+    tabs.innerHTML += "<li class='nav-item'><button class='nav-link" + (i === 0 ? " active" : "") +
+      "' data-bs-toggle='tab' data-bs-target='#tab-" + cat + "'>" + cat + "</button></li>";
+    const items = grouped[cat];
+    let body = "<table class='table table-sm align-middle'><thead><tr><th>Key</th><th>Value</th><th></th></tr></thead><tbody>";
+    items.forEach(it => {
+      const brokenBadge = it.decrypt_failed
+        ? " <span class='badge bg-warning text-dark ms-1' title='Secret cannot be decrypted — SECRET_KEY likely rotated. Paste a new value to overwrite.'>undecryptable</span>"
+        : "";
+      body += "<tr>"
+        + "<td><div>" + escapeHtml(it.label) + brokenBadge + "</div><div class='small text-muted'>" + escapeHtml(it.key) + "</div>"
+        + (it.description ? "<div class='small text-muted fst-italic'>" + escapeHtml(it.description) + "</div>" : "")
+        + "</td>"
+        + "<td>" + inputFor(it) + "</td>"
+        + "<td><button class='btn btn-sm btn-primary save-btn' data-key='" + it.key + "' data-type='" + it.value_type + "'>Save</button></td>"
+        + "</tr>";
+    });
+    body += "</tbody></table>";
+    content.innerHTML += "<div class='tab-pane fade" + (i === 0 ? " show active" : "") + "' id='tab-" + cat + "'>" + body + "</div>";
+  });
+
+  document.querySelectorAll(".save-btn").forEach(b => {
+    b.addEventListener("click", async () => {
+      const key = b.dataset.key, type = b.dataset.type;
+      const input = document.querySelector("[data-key='" + key + "']:not(.save-btn)");
+      let value;
+      try { value = parseValue(input, type); } catch (e) { toast(e.message, "danger"); return; }
+      // Empty secret means "leave unchanged" — skip
+      if (type === "secret" && value === "") { toast("Empty (unchanged)", "info"); return; }
+      const res = await api("/api/admin/settings/" + encodeURIComponent(key), {
+        method: "PUT", body: JSON.stringify({ value }),
+      });
+      if (res.ok) toast("Saved " + key, "success");
+      else { const d = await res.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
+    });
+  });
+}
+
+document.addEventListener("DOMContentLoaded", load);
+</script>
+{% endblock %}

@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Sessions &middot; Admin{% endblock %}
+{% block content %}
+
+<div class="page-header"><div class="page-header-title">Active Sessions</div></div>
+<p class="text-muted small">All currently active user sessions. Revoking a session forces that user to log in again immediately.</p>
+
+<div class="card"><div class="card-body p-0">
+  <table class="table table-sm table-hover mb-0" id="sessions-table">
+    <thead class="table-light"><tr>
+      <th>User</th><th>IP Address</th><th>User Agent</th>
+      <th>Logged In</th><th>Last Seen</th><th></th>
+    </tr></thead>
+    <tbody></tbody>
+  </table>
+</div></div>
+
+{% endblock %}
+{% block scripts %}
+<script>
+function _td(text, cls, title) {
+  const td = document.createElement("td");
+  if (cls) td.className = cls;
+  if (title !== undefined) td.title = title;
+  td.textContent = text == null ? "" : String(text);
+  return td;
+}
+
+async function load() {
+  const res = await api("/api/sessions/all");
+  if (!res.ok) return;
+  const rows = await res.json();
+  const tbody = document.querySelector("#sessions-table tbody");
+  tbody.replaceChildren();
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "text-muted text-center py-3";
+    td.textContent = "No active sessions";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+    return;
+  }
+  rows.forEach(r => {
+    const tr = document.createElement("tr");
+    const ua = (r.user_agent || "—").substring(0, 80);
+    tr.appendChild(_td(r.username, "fw-semibold"));
+    tr.appendChild(_td(r.ip_address || "—", "small"));
+    tr.appendChild(_td(ua, "small text-muted", r.user_agent || ""));
+    tr.appendChild(_td(new Date(r.created_at).toLocaleString(), "small"));
+    tr.appendChild(_td(new Date(r.last_seen_at).toLocaleString(), "small"));
+    const actionTd = document.createElement("td");
+    const btn = document.createElement("button");
+    btn.className = "btn btn-sm btn-outline-danger revoke-btn";
+    btn.dataset.id = Number(r.id);
+    btn.textContent = "Revoke";
+    actionTd.appendChild(btn);
+    tr.appendChild(actionTd);
+    tbody.appendChild(tr);
+  });
+
+  document.querySelectorAll(".revoke-btn").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("Revoke this session?")) return;
+      btn.disabled = true;
+      const res = await api("/api/sessions/revoke/" + btn.dataset.id, { method: "POST" });
+      if (res.ok) { toast("Session revoked", "success"); load(); }
+      else { btn.disabled = false; toast("Failed to revoke", "danger"); }
+    });
+  });
+}
+
+document.addEventListener("DOMContentLoaded", load);
+</script>
+{% endblock %}

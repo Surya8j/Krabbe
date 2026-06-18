@@ -1,0 +1,14 @@
+[run]
+source = app
+branch = True
+omit =
+    app/alembic/*
+    app/__pycache__/*
+
+[report]
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
+    raise NotImplementedError
+    \.\.\.
+    @(abc\.)?abstractmethod

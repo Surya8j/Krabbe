@@ -1,0 +1,11 @@
+# Dev-only dependencies (tests, hypothesis, mocking). Installed in CI and on
+# developer machines, but NOT shipped in the runtime Docker image. Production
+# Dockerfile installs requirements.txt only.
+
+-r requirements.txt
+
+pytest==8.1.1
+pytest-asyncio==0.23.6
+respx==0.21.0
+pytest-cov==5.0.0
+hypothesis==6.104.1
