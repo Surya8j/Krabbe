@@ -315,6 +315,7 @@ class JobRunOut(UTCModel):
     items_processed: Optional[int]
     progress_message: Optional[str]
     error_message: Optional[str]
+    parent_run_id: Optional[int]
 
 
 @router.get("/jobs", response_model=Page[JobRunOut])

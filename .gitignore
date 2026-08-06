@@ -35,6 +35,9 @@ Thumbs.db
 logs/
 *.log
 
+# DB backups (large binary, contains live data — keep out of history)
+backup/
+
 # Alembic local override
 backend/alembic/versions/*.local.py
 

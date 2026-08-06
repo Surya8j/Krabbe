@@ -505,9 +505,10 @@ async function loadFeed() {
       (item.description || "").toLowerCase().includes(k)
     );
     const isWlHit = wlHits.length > 0;
-    const _24hAgo = new Date(Date.now() - 24 * 3600 * 1000);
+    const newWindowHours = window._newMatchWindowHours || 168;
+    const _newWindowAgo = new Date(Date.now() - newWindowHours * 3600 * 1000);
     const _7dAgo  = new Date(Date.now() - 7 * 24 * 3600 * 1000);
-    const isNew     = item.first_cached_at && new Date(item.first_cached_at) > _24hAgo;
+    const isNew     = item.first_cached_at && new Date(item.first_cached_at) > _newWindowAgo;
     const isChanged = !isNew && item.any_field_changed_at && new Date(item.any_field_changed_at) > _7dAgo;
 
     const card = document.createElement("div");

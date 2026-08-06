@@ -1,7 +1,17 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import ForeignKey, Integer, String, TIMESTAMP, Text, UniqueConstraint, func
+from sqlalchemy import (
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    TIMESTAMP,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -12,6 +22,19 @@ class AssetCVEMatch(Base):
     __table_args__ = (
         UniqueConstraint(
             "asset_id", "cve_id", "asset_version_history_id", name="uq_asset_cve_history"
+        ),
+        # PostgreSQL treats NULL != NULL in a plain UniqueConstraint, so the
+        # constraint above alone permits multiple asset_version_history_id=NULL
+        # ("active"/non-historical) rows for the same (asset_id, cve_id). This
+        # partial unique index — added by migration 0020_partial_unique_active_matches
+        # as a raw CREATE UNIQUE INDEX, not previously reflected here — is what
+        # actually prevents duplicate active matches.
+        Index(
+            "uix_asset_cve_active",
+            "asset_id",
+            "cve_id",
+            unique=True,
+            postgresql_where=text("asset_version_history_id IS NULL"),
         ),
     )
 

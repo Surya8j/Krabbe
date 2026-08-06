@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import cast, nullslast, or_, Text
 from sqlalchemy.orm import Session
 
+from app.api._filters import like_escape
 from app.api.deps import current_user
 from app.database import get_db
 from app.models.asset import Asset
@@ -28,7 +29,7 @@ def global_search(
     if len(q.strip()) < 2:
         return {"assets": [], "cves": []}
 
-    pattern = f"%{q.strip()}%"
+    pattern = f"%{like_escape(q.strip())}%"
 
     # --- Assets ---
     asset_rows = (
@@ -36,10 +37,10 @@ def global_search(
         .filter(
             Asset.status == "active",
             or_(
-                Asset.vendor.ilike(pattern),
-                Asset.product.ilike(pattern),
-                Asset.hostname.ilike(pattern),
-                cast(Asset.ip_address, Text).ilike(pattern),
+                Asset.vendor.ilike(pattern, escape="\\"),
+                Asset.product.ilike(pattern, escape="\\"),
+                Asset.hostname.ilike(pattern, escape="\\"),
+                cast(Asset.ip_address, Text).ilike(pattern, escape="\\"),
             ),
         )
         .limit(6)
@@ -67,8 +68,8 @@ def global_search(
         .filter(
             CVECache.is_rejected.isnot(True),
             or_(
-                CVECache.cve_id.ilike(pattern),
-                CVECache.description.ilike(pattern),
+                CVECache.cve_id.ilike(pattern, escape="\\"),
+                CVECache.description.ilike(pattern, escape="\\"),
             ),
         )
         .order_by(

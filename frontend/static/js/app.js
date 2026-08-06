@@ -20,11 +20,27 @@
       options.headers["Content-Type"] = options.headers["Content-Type"] || "application/json";
     }
     const method = (options.method || "GET").toUpperCase();
-    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const idempotent = ["GET", "HEAD", "OPTIONS"].includes(method);
+    if (!idempotent) {
       const csrf = getCookie("cve_csrf");
       if (csrf) options.headers["X-CSRF-Token"] = csrf;
     }
-    const res = await fetch(url, options);
+    let res;
+    try {
+      res = await fetch(url, options);
+    } catch (e) {
+      // Network-layer failure (fetch throws TypeError). In dev, uvicorn
+      // --reload restarts drop in-flight connections mid-request; retrying
+      // once after a short delay lets the concurrent-Promise.all dashboard
+      // load survive that gap. Only retry idempotent methods so we don't
+      // risk double-writing on a POST that already reached the server.
+      if (e instanceof TypeError && idempotent) {
+        await new Promise(r => setTimeout(r, 400));
+        res = await fetch(url, options);
+      } else {
+        throw e;
+      }
+    }
     if (res.status === 401) {
       if (!window._authRedirecting) {
         window._authRedirecting = true;
@@ -749,6 +765,33 @@
   }
   window.escapeHtml = escapeHtml;
 
+  // Safe-by-default HTML template tag: every interpolated value is
+  // escaped unless it was produced by raw()/html() itself, so building
+  // markup this way can't reproduce the "forgot to call escapeHtml"
+  // class of bug. Assigning the result to .innerHTML works directly —
+  // the DOM setter stringifies via toString().
+  function SafeHtml(s) { this.value = s; }
+  SafeHtml.prototype.toString = function () { return this.value; };
+  function raw(s) { return new SafeHtml(s == null ? "" : String(s)); }
+  function html(strings, ...values) {
+    let out = strings[0];
+    for (let i = 0; i < values.length; i++) {
+      const v = values[i];
+      let piece;
+      if (Array.isArray(v)) {
+        piece = v.map(x => x instanceof SafeHtml ? x.value : escapeHtml(x)).join("");
+      } else if (v instanceof SafeHtml) {
+        piece = v.value;
+      } else {
+        piece = escapeHtml(v);
+      }
+      out += piece + strings[i + 1];
+    }
+    return raw(out);
+  }
+  window.raw = raw;
+  window.html = html;
+
   // Bootstrap Tooltip initialiser — replaces native browser title tooltips
   // with styled, properly z-indexed popups. Safe to call repeatedly.
   window.initTooltips = function(root) {
@@ -813,32 +856,29 @@
     let affectedHtml = "";
     const rows = window.parseAffectedVersions(c.configurations).slice(0, 20);
     if (rows.length) {
-      affectedHtml = "<h6 class='mt-3'>Affected versions</h6><ul class='small mb-0'>"
-        + rows.map(p =>
-            "<li><strong>" + escapeHtml(p.vendor + " / " + p.product) + "</strong>: "
-            + p.ranges.map(r => "<code>" + escapeHtml(r) + "</code>").join(", ") + "</li>"
-          ).join("") + "</ul>";
+      const items = rows.map(p => {
+        const ranges = p.ranges.map(r => html`<code>${r}</code>`).join(", ");
+        return html`<li><strong>${p.vendor + " / " + p.product}</strong>: ${raw(ranges)}</li>`;
+      }).join("");
+      affectedHtml = html`<h6 class='mt-3'>Affected versions</h6><ul class='small mb-0'>${raw(items)}</ul>`;
     }
 
     function _refItem(r) {
       const url = (r && (r.url || r)) || "";
       const tags = (r && r.tags) || [];
       const nonPatchTags = tags.filter(t => t !== "Patch");
-      return '<li><a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">'
-        + escapeHtml(url) + "</a>"
-        + (nonPatchTags.length ? ' <span class="text-muted small">[' + nonPatchTags.join(", ") + ']</span>' : "")
-        + "</li>";
+      return html`<li><a href="${url}" target="_blank" rel="noopener">${url}</a>${
+        nonPatchTags.length ? html` <span class="text-muted small">[${nonPatchTags.join(", ")}]</span>` : ""
+      }</li>`;
     }
     let patchHtml = "", refsHtml = "";
     if (Array.isArray(c.refs) && c.refs.length) {
       const patches = c.refs.filter(r => (r && r.tags || []).includes("Patch"));
       const others  = c.refs.filter(r => !(r && r.tags || []).includes("Patch")).slice(0, 20);
       if (patches.length)
-        patchHtml = "<h6 class='mt-3' style='color:#02e8ee'>Patches / Fixes</h6><ul class='small'>"
-          + patches.map(_refItem).join("") + "</ul>";
+        patchHtml = html`<h6 class='mt-3' style='color:#02e8ee'>Patches / Fixes</h6><ul class='small'>${raw(patches.map(_refItem).join(""))}</ul>`;
       if (others.length)
-        refsHtml = "<h6 class='mt-3'>References</h6><ul class='small'>"
-          + others.map(_refItem).join("") + "</ul>";
+        refsHtml = html`<h6 class='mt-3'>References</h6><ul class='small'>${raw(others.map(_refItem).join(""))}</ul>`;
     }
 
     // EPSS — augment the shared badge with a percentile suffix when present.
@@ -855,35 +895,34 @@
         + pct + '%' + pctLabel + '</span>';
     }
 
-    bodyEl.innerHTML =
-      '<div class="mb-3">'
-      + (c.is_kev ? '<span class="badge kev-badge me-2">KEV</span>' : '')
-      + '<span class="badge severity-' + sev + '">'
-      + sev + (c.cvss_v3_score != null ? " · " + c.cvss_v3_score : "") + "</span>"
-      + epssHtml
-      + (window.cvssAccessLabel && window.cvssAccessLabel(c.cvss_v3_vector) ? '<span class="ms-2" style="font-size:var(--text-xs);color:var(--text-muted);font-weight:500" title="Attack vector · privileges required">' + window.cvssAccessLabel(c.cvss_v3_vector) + '</span>' : '')
-      + (c.cvss_v3_vector ? '<div class="small text-muted mt-1"><code>' + escapeHtml(c.cvss_v3_vector) + "</code></div>" : "")
-      + "</div>"
-      + "<dl class='row small'>"
-      +   '<dt class="col-sm-3">Published</dt>'
-      +   '<dd class="col-sm-9">' + (c.published_date ? new Date(c.published_date).toLocaleString() : "—") + "</dd>"
-      +   '<dt class="col-sm-3">Last modified</dt>'
-      +   '<dd class="col-sm-9">' + (c.last_modified_date ? new Date(c.last_modified_date).toLocaleString() : "—") + "</dd>"
-      + "</dl>"
-      + "<h6>Description</h6>"
-      + '<p style="white-space:pre-wrap">' + escapeHtml(c.description || "") + "</p>"
-      + affectedHtml
-      + patchHtml
-      + refsHtml
-      + '<div id="ai-summary-wrap" class="mt-3 pt-2" style="border-top:1px solid rgba(128,128,128,0.2)">'
-      +   '<div class="d-flex align-items-center gap-2" style="margin-bottom:4px">'
-      +     '<span class="text-muted small" style="font-size:0.7rem;letter-spacing:0.04em;text-transform:uppercase">⚡ AI Summary</span>'
-      +     '<button id="ai-regen-btn" title="Regenerate" class="btn btn-link p-0 text-muted" style="font-size:0.75rem;line-height:1;opacity:0.6">↻</button>'
-      +   '</div>'
-      +   '<div id="ai-summary-body" class="small text-secondary" style="line-height:1.55">'
-      +     '<span class="text-muted fst-italic">Analysing…</span>'
-      +   '</div>'
-      + '</div>';
+    const accessLabel = window.cvssAccessLabel && window.cvssAccessLabel(c.cvss_v3_vector);
+    bodyEl.innerHTML = html`<div class="mb-3">
+      ${c.is_kev ? raw('<span class="badge kev-badge me-2">KEV</span>') : ""}
+      <span class="badge severity-${sev}">${sev}${c.cvss_v3_score != null ? " · " + c.cvss_v3_score : ""}</span>
+      ${raw(epssHtml)}
+      ${accessLabel ? html`<span class="ms-2" style="font-size:var(--text-xs);color:var(--text-muted);font-weight:500" title="Attack vector · privileges required">${accessLabel}</span>` : ""}
+      ${c.cvss_v3_vector ? html`<div class="small text-muted mt-1"><code>${c.cvss_v3_vector}</code></div>` : ""}
+      </div>
+      <dl class='row small'>
+        <dt class="col-sm-3">Published</dt>
+        <dd class="col-sm-9">${raw(c.published_date ? new Date(c.published_date).toLocaleString() : "—")}</dd>
+        <dt class="col-sm-3">Last modified</dt>
+        <dd class="col-sm-9">${raw(c.last_modified_date ? new Date(c.last_modified_date).toLocaleString() : "—")}</dd>
+      </dl>
+      <h6>Description</h6>
+      <p style="white-space:pre-wrap">${c.description || ""}</p>
+      ${raw(affectedHtml)}
+      ${raw(patchHtml)}
+      ${raw(refsHtml)}
+      <div id="ai-summary-wrap" class="mt-3 pt-2" style="border-top:1px solid rgba(128,128,128,0.2)">
+        <div class="d-flex align-items-center gap-2" style="margin-bottom:4px">
+          <span class="text-muted small" style="font-size:0.7rem;letter-spacing:0.04em;text-transform:uppercase">⚡ AI Summary</span>
+          <button id="ai-regen-btn" title="Regenerate" class="btn btn-link p-0 text-muted" style="font-size:0.75rem;line-height:1;opacity:0.6">↻</button>
+        </div>
+        <div id="ai-summary-body" class="small text-secondary" style="line-height:1.55">
+          <span class="text-muted fst-italic">Analysing…</span>
+        </div>
+      </div>`;
 
     function fetchAiSummary(force) {
       const el = document.getElementById("ai-summary-body");
@@ -1037,13 +1076,13 @@
           show();
           return;
         }
-        resultsEl.innerHTML = rows.map((r, i) => {
+        resultsEl.innerHTML = html`${rows.map((r, i) => {
           const title = (r.titles && r.titles[0]) || "";
-          return '<a class="dropdown-item" href="#" data-i="' + i + '">'
-            + '<div><strong>' + r.vendor + '</strong> &middot; ' + r.product + '</div>'
-            + (title ? '<div class="small text-muted">' + title.replace(/[<>]/g,'') + '</div>' : '')
-            + '</a>';
-        }).join("");
+          return html`<a class="dropdown-item" href="#" data-i="${raw(i)}">
+            <div><strong>${r.vendor}</strong> &middot; ${r.product}</div>
+            ${title ? html`<div class="small text-muted">${title}</div>` : ""}
+          </a>`;
+        })}`;
         show();
         resultsEl.querySelectorAll("a.dropdown-item").forEach(a => {
           a.addEventListener("click", (ev) => {
@@ -1347,19 +1386,19 @@
     }
 
     function renderItem(cfg) {
-      var icon = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">' + svgIcon(cfg.icon) + '</svg>';
+      var icon = raw('<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">' + svgIcon(cfg.icon) + '</svg>');
       var badge = cfg.badge
-        ? '<span class="badge severity-' + escapeHtml(cfg.badge) + ' ms-1">' + escapeHtml(cfg.badge) + '</span>'
-        : '';
-      var kev = cfg.kev ? '<span class="badge kev-badge ms-1">KEV</span>' : '';
-      return '<div class="search-item" data-href="' + escapeHtml(cfg.href || "#") + '">'
-        + '<span class="search-icon">' + icon + '</span>'
-        + '<span class="search-text">'
-        +   '<span class="search-label">' + escapeHtml(cfg.label) + badge + kev + '</span>'
-        +   (cfg.sub ? '<span class="search-sub">' + escapeHtml(cfg.sub) + '</span>' : '')
-        + '</span>'
-        + '<span class="search-enter-hint">↵</span>'
-        + '</div>';
+        ? html`<span class="badge severity-${cfg.badge} ms-1">${cfg.badge}</span>`
+        : "";
+      var kev = cfg.kev ? raw('<span class="badge kev-badge ms-1">KEV</span>') : "";
+      return html`<div class="search-item" data-href="${cfg.href || "#"}">
+        <span class="search-icon">${icon}</span>
+        <span class="search-text">
+          <span class="search-label">${cfg.label}${badge}${kev}</span>
+          ${cfg.sub ? html`<span class="search-sub">${cfg.sub}</span>` : ""}
+        </span>
+        <span class="search-enter-hint">↵</span>
+      </div>`;
     }
 
     function buildResults(data, q) {

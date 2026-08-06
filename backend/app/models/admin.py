@@ -5,6 +5,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    ForeignKey,
     Integer,
     PrimaryKeyConstraint,
     String,
@@ -71,7 +72,12 @@ class ScheduleConfig(Base):
     schedule_type: Mapped[str] = mapped_column(String(20), nullable=False)
     daily_time: Mapped[Optional[time]] = mapped_column(Time)
     interval_minutes: Mapped[Optional[int]] = mapped_column(Integer)
-    timezone: Mapped[str] = mapped_column(String(50), nullable=False, default="UTC")
+    # Matches the value every seeded row actually uses (see migrations 0001, 0002,
+    # 0025) — the ORM never constructs a ScheduleConfig() row directly today (all
+    # rows are migration-seeded, and the API only ever UPDATEs an existing row),
+    # but a stale "UTC" default here would be a landmine for any future code path
+    # that does construct one without an explicit timezone=.
+    timezone: Mapped[str] = mapped_column(String(50), nullable=False, default="Asia/Kolkata")
     last_modified_by: Mapped[Optional[str]] = mapped_column(String(50))
     last_modified_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=False), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -87,6 +93,12 @@ class JobRun(Base):
     job_name: Mapped[str] = mapped_column(String(100), nullable=False)
     triggered_by: Mapped[Optional[str]] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(20), nullable=False)
+    # Set when this run was spawned by another tracked job (e.g. one of
+    # manual_scan's 6 internal steps) — see jobs/tracked.py's _current_run_id
+    # contextvar. NULL for a top-level scheduled or directly-enqueued run.
+    parent_run_id: Mapped[Optional[int]] = mapped_column(
+        BigInteger, ForeignKey("job_runs.id", ondelete="SET NULL")
+    )
     started_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=False), server_default=func.now(), nullable=False
     )

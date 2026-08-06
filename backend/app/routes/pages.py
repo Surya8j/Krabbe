@@ -41,6 +41,7 @@ def _ctx(request: Request, user: User | None = None, **extra) -> dict:
         "support_email": config.get("app.support_email", ""),
         "footer_text": config.get("app.footer_text", ""),
         "severity_colors": config.get("display.severity_colors", {}),
+        "new_match_window_hours": int(config.get("ui.new_match_window_hours", 168)),
         **extra,
     }
 

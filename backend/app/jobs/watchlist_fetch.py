@@ -16,7 +16,8 @@ from sqlalchemy import func
 
 from app.jobs.tracked import tracked_job, update_progress
 from app.models.watchlist import UserWatchlistKeyword
-from app.services.cve_ingest import upsert_cve
+from app.services.config_service import config
+from app.services.cve_ingest import _parse_dt, upsert_cve
 from app.services.nvd_client import iter_cves_by_keyword
 
 
@@ -60,7 +61,13 @@ def watchlist_fetch(db: Session, run_id: int) -> dict:
         logger.info("watchlist_fetch: no keywords, skipping")
         return {"items_processed": 0, "keywords": 0}
 
+    # Shared with cve_fetch: skip re-modifications where the CVE was
+    # published more than gap_days before this modification. See migration
+    # 0031 for full rationale.
+    gap_days = int(config.get("nvd.max_pub_mod_gap_days", 180))
+
     total_imported = 0
+    total_skipped_gap = 0
     for row in keywords:
         kw_id, keyword, last_fetched_at = row.id, row.keyword, row.last_fetched_at
         pub_start = _watchlist_pub_start(last_fetched_at)
@@ -68,10 +75,17 @@ def watchlist_fetch(db: Session, run_id: int) -> dict:
         update_progress(db, run_id,
             f"Fetching keyword: {keyword} ({'from ' + pub_start.strftime('%Y-%m-%d') if incremental else 'full'})")
         imported = 0
+        skipped_gap = 0
         try:
             cves = asyncio.run(_fetch_keyword(keyword, pub_start))
             for cve in cves:
                 cve_id = cve.get("id", "?")
+                if gap_days > 0:
+                    pub = _parse_dt(cve.get("published"))
+                    mod = _parse_dt(cve.get("lastModified"))
+                    if pub and mod and mod > pub and (mod - pub).days > gap_days:
+                        skipped_gap += 1
+                        continue
                 try:
                     with db.begin_nested():
                         upsert_cve(cve, db, return_row=False)
@@ -90,9 +104,18 @@ def watchlist_fetch(db: Session, run_id: int) -> dict:
             })
             db.commit()
             total_imported += imported
-            logger.info(f"watchlist_fetch: '{keyword}' → {imported} CVEs ({'incremental' if incremental else 'full'})")
+            total_skipped_gap += skipped_gap
+            logger.info(f"watchlist_fetch: '{keyword}' → {imported} CVEs"
+                        + (f", {skipped_gap} skipped (gap>{gap_days}d)" if skipped_gap else "")
+                        + f" ({'incremental' if incremental else 'full'})")
         except Exception as e:
             logger.error(f"watchlist_fetch: failed for '{keyword}' — {e}")
             db.rollback()
 
-    return {"items_processed": total_imported, "keywords": len(keywords)}
+    if total_skipped_gap:
+        logger.info(f"watchlist_fetch: skipped {total_skipped_gap} re-modifications (pub→mod gap > {gap_days}d)")
+    return {
+        "items_processed": total_imported,
+        "keywords": len(keywords),
+        "skipped_gap": total_skipped_gap,
+    }

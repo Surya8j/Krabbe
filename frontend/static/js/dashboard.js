@@ -24,6 +24,16 @@ async function loadOverview() {
   const d = await res.json();
 
   _setKpi("kpi-assets", d.total_assets);
+  _setKpi("kpi-vuln-new", d.new_this_window);
+
+  // Label the New tile with the configured window so it reads honestly
+  // ("New (7d)" vs "New (24h)") without a follow-up question. Days when
+  // >= 24h, hours otherwise.
+  const lbl = document.getElementById("kpi-vuln-new-label");
+  if (lbl && d.new_window_hours != null) {
+    const h = d.new_window_hours;
+    lbl.textContent = h >= 24 ? "New (" + Math.round(h / 24) + "d)" : "New (" + h + "h)";
+  }
 
   document.getElementById("last-sync-text").textContent =
     d.last_sync

@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.api._filters import like_escape
 from app.api.deps import current_user
 from app.database import get_db
 from app.models import User
@@ -62,17 +63,17 @@ def _apply_filters(qry, *, severity, ecosystem, q, since, watchlist_terms):
         dt = datetime.combine(since, datetime.min.time())
         qry = qry.filter(GHSACache.published_at >= dt)
     if q:
-        terms = [t.strip() for t in q.split(";") if t.strip()]
+        terms = [like_escape(t.strip()) for t in q.split(";") if t.strip()]
         if terms:
             pkg_sub = (
                 GHSAAffected.__table__.select()
                 .with_only_columns(GHSAAffected.__table__.c.ghsa_id)
-                .where(or_(*[GHSAAffected.__table__.c.package_name.ilike(f"%{t}%") for t in terms]))
+                .where(or_(*[GHSAAffected.__table__.c.package_name.ilike(f"%{t}%", escape="\\") for t in terms]))
                 .distinct()
             )
             qry = qry.filter(or_(
-                *[GHSACache.summary.ilike(f"%{t}%") for t in terms],
-                *[GHSACache.description.ilike(f"%{t}%") for t in terms],
+                *[GHSACache.summary.ilike(f"%{t}%", escape="\\") for t in terms],
+                *[GHSACache.description.ilike(f"%{t}%", escape="\\") for t in terms],
                 GHSACache.ghsa_id.in_(pkg_sub),
             ))
     if ecosystem:
@@ -84,17 +85,17 @@ def _apply_filters(qry, *, severity, ecosystem, q, since, watchlist_terms):
         )
         qry = qry.filter(GHSACache.ghsa_id.in_(pkg_eco_sub))
     if watchlist_terms:
-        terms = [t.strip() for t in watchlist_terms if t.strip()]
+        terms = [like_escape(t.strip()) for t in watchlist_terms if t.strip()]
         if terms:
             pkg_wl_sub = (
                 GHSAAffected.__table__.select()
                 .with_only_columns(GHSAAffected.__table__.c.ghsa_id)
-                .where(or_(*[GHSAAffected.__table__.c.package_name.ilike(f"%{t}%") for t in terms]))
+                .where(or_(*[GHSAAffected.__table__.c.package_name.ilike(f"%{t}%", escape="\\") for t in terms]))
                 .distinct()
             )
             qry = qry.filter(or_(
-                *[GHSACache.summary.ilike(f"%{t}%") for t in terms],
-                *[GHSACache.description.ilike(f"%{t}%") for t in terms],
+                *[GHSACache.summary.ilike(f"%{t}%", escape="\\") for t in terms],
+                *[GHSACache.description.ilike(f"%{t}%", escape="\\") for t in terms],
                 GHSACache.ghsa_id.in_(pkg_wl_sub),
             ))
     return qry

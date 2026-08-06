@@ -75,7 +75,7 @@ cve/
 │   ├── requirements.txt         # Runtime deps only
 │   ├── requirements-dev.txt     # `-r requirements.txt` + pytest/respx/hypothesis (CI/dev only)
 │   ├── alembic/                 # DB migrations
-│   │   └── versions/            # 0001_initial_schema … 0027_ghsa_retention
+│   │   └── versions/            # 0001_initial_schema … 0032_ghsa_max_pub_mod_gap
 │   └── app/
 │       ├── main.py              # FastAPI app, middleware, router mounts
 │       ├── config.py            # Pydantic Settings (reads .env)
@@ -96,6 +96,7 @@ cve/
 │       │
 │       ├── api/                 # FastAPI routers (REST endpoints)
 │       │   ├── _filters.py      # Shared filter helpers: apply_text_search, ignored_cves_subquery
+│       │   ├── _intel.py        # Canonical CVE-intel filter pipeline: IntelFilterParams + build_intel_query
 │       │   ├── deps.py          # Shared dependencies: current_user, current_admin, CSRF
 │       │   ├── auth.py          # /api/auth/*
 │       │   ├── assets.py        # /api/assets/*
@@ -467,8 +468,8 @@ All routes are registered in `app/main.py` via `app.include_router(...)`.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/matches` | Paginated per-(asset,CVE) list. Page size capped at 200. Supports `cve:` prefix in q for CVE-only search. |
-| GET | `/api/matches/by-cve` | Grouped-by-CVE view. `new_only` uses `max(detected_at) >= now-24h` to match the per-match list semantics. |
+| GET | `/api/matches` | Paginated per-(asset,CVE) list. Page size capped at 200. Supports `cve:` prefix in q for CVE-only search. `new_only` window is `ui.new_match_window_hours` (config, default 168h/7d), not a hardcoded 24h. |
+| GET | `/api/matches/by-cve` | Grouped-by-CVE view. `new_only` uses `max(detected_at) >= now - ui.new_match_window_hours` (config, default 168h/7d) to match the per-match list semantics. |
 | GET | `/api/matches/all-ids` | All matching match IDs for the current filter (select-all UX). |
 | PUT | `/api/matches/{id}` | Status update (open/wip/mitigated/false_positive/accepted_risk). |
 | POST | `/api/matches/bulk-update` | Bulk status update with optional notes. |
@@ -478,7 +479,7 @@ All routes are registered in `app/main.py` via `app.include_router(...)`.
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/api/dashboard/overview` | KPI totals, stale-sync flag, failed jobs (with O(1) recovered-by lookup). |
+| GET | `/api/dashboard/overview` | KPI totals, stale-sync flag, failed jobs (with O(1) recovered-by lookup). Includes `new_this_window`/`new_window_hours` — distinct open/wip CVEs whose most recent `AssetCVEMatch.detected_at` falls inside `ui.new_match_window_hours` (config, default 168h/7d). Counts fleet detections, not new NVD cache entries. |
 | GET | `/api/dashboard/timeline` | Daily open match counts for past N days. |
 | GET | `/api/dashboard/top-cves` | Top CVEs by affected asset count (capped at 25 assets per CVE). |
 | GET | `/api/dashboard/cve-publish-timeline` | CVE publish counts by month/severity. Accepts `days` (default 1095). |
@@ -599,7 +600,7 @@ Singleton `taxonomy` object extending `CachedSingleton`. Provides `list_active`,
 Core CVE-to-asset matching engine. See §9 for full pipeline.
 
 ### `nvd_client.py`
-Async HTTP client (httpx). Rolling rate limiter: N req/30s (50 with API key, 5 without). All paginated iterators share `_paginate(client, url, params, container_key, item_key)`. Public iterators: `iter_cves_chunked`, `iter_cves_by_modified_window`, `iter_cves_by_keyword`, `iter_cves_by_cpe`, `iter_cpe_dictionary`.
+Async HTTP client (httpx). Rolling rate limiter: N req/30s (50 with API key, 5 without). All paginated iterators share `_paginate(client, url, params, container_key, item_key)`. Public iterators: `iter_cves_chunked`, `iter_cves_by_modified_window`, `iter_cves_by_keyword`, `iter_cves_by_cpe`, `iter_cpe_dictionary`. Retries on `httpx.TimeoutException` / `httpx.NetworkError` / `httpx.RemoteProtocolError` (the last covers NVD dropping the connection mid-response); DNS failures are excluded so jobs fail fast instead of grinding through the full retry budget.
 
 ### `cve_ingest.py`
 - `upsert_cve(cve_dict, db)` → upserts `cve_cache`, diffs `cve_affected_products` entries (no longer DELETE-then-INSERT), logs field changes to `cve_change_log`
@@ -638,6 +639,13 @@ Shared filter helpers used by routers:
 - `apply_text_search(qry, columns, q, sep=';')` — multi-term ILIKE with OR semantics. News-watchlist passes `sep=','`; everywhere else defaults to `;`.
 - `ignored_cves_subquery(user, db)` — scalar subquery of `cve_ids` the user has ignored.
 
+### `app/api/_intel.py`
+Canonical CVE-intel filter pipeline, factored out so `/api/news` (on-screen feed + stats) and `/api/export/intel` (CSV of "what's on screen") can't drift — they used to apply the same filter set in two separate places and export silently ignored `q`/`watchlist`/`changed_only`/`new_only`.
+- `IntelFilterParams` — dataclass of every accepted filter (`since`, `all_time`, `q`, `watchlist`, `severity`, `kev`, `epss_min`, `changed_only`, `new_only`, `exclude_unknown`). News's `kev_only: bool` and export's `kev: Optional[bool]` both normalise into this single `Optional[bool]` shape (`None` = any, `True` = KEV only, `False` = non-KEV only).
+- `build_intel_query(db, user, params)` → `(query, effective_since)`. Skips the date-window filter entirely for targeted queries (`q`, `watchlist`, `changed_only`, `new_only`, or explicit `all_time`) so e.g. `?q=log4j` can find matches outside the default 90-day window; `effective_since` is `None` in that case.
+- `default_since()` — default lookback, `display.default_news_window_days` (config, default 90).
+- Also consumed by `dashboard.py` (watchlist-summary) and `watchlist.py` (`ignore/bulk-filter`) — any new intel filter goes here once, and every consumer picks it up.
+
 ---
 
 ## 8. Background Jobs & Scheduler
@@ -657,7 +665,7 @@ Wraps every job function. Lifecycle:
 1. Opens new DB session
 2. Creates `JobRun(status="running", triggered_by="schedule"|"manual")`
 3. Calls `fn(db, run_id, **kwargs)`
-4. On success: updates `JobRun(status="success", items_processed, details)`, creates `ScanNotification` (for scan jobs)
+4. On success: updates `JobRun(status="success", items_processed, details)`, creates `ScanNotification` (for scan jobs). The "escalated" and "new KEV" counters in that notification only count CVEs with an active (`open`/`wip`) match and published within `ui.escalation_recency_days` (config, default 30d) — excludes re-triaged/closed matches and NVD bulk re-enrichment of old CVEs from inflating the badge count (underlying data is unaffected).
 5. On failure: updates `JobRun(status="failed", error_message)`
 6. Always closes DB session
 
@@ -665,13 +673,13 @@ Wraps every job function. Lifecycle:
 
 | Job name | File | Default schedule | What it does |
 |---|---|---|---|
-| `cve_fetch` | jobs/cve_fetch.py | Daily 02:00 UTC | Incremental NVD API fetch (2h overlap with last run). Upserts CVEs + diffs affected-products inverted index. |
+| `cve_fetch` | jobs/cve_fetch.py | Daily 02:00 UTC | Incremental NVD API fetch (2h overlap with last run). Upserts CVEs + diffs affected-products inverted index. Skips modifications where `lastModified - published > nvd.max_pub_mod_gap_days` (config, default 180d) — filters NVD bulk re-enrichment of very old CVEs; `0` disables. Returned stats include `skipped_gap`. |
 | `match_scan` | jobs/match_scan.py | Daily 04:00 UTC | Full asset↔CVE sweep. For each asset: pre-filter → evaluate → persist. Deletes stale matches. |
 | `cpe_refresh` | jobs/cpe_refresh.py | Weekly | Refreshes `cpe_lookup` from NVD CPE dictionary. |
 | `kev_refresh` | jobs/kev_refresh.py | Daily 01:00 UTC | Fetches CISA KEV JSON, updates `is_kev` and `kev_changed_at`. |
 | `epss_refresh` | jobs/epss_refresh.py | Daily 03:00 UTC | Fetches EPSS scores for all CVEs in cache. |
-| `watchlist_fetch` | jobs/watchlist_fetch.py | Every 6h | Fetches new CVEs matching any user's watchlist keywords. |
-| `ghsa_fetch` | jobs/ghsa_fetch.py | Daily | Fetches GitHub Advisory Database entries matching any watchlist keyword. Tracks `github.last_fetch_at` for incremental runs. |
+| `watchlist_fetch` | jobs/watchlist_fetch.py | Every 6h | Fetches new CVEs matching any user's watchlist keywords. Applies the same `nvd.max_pub_mod_gap_days` re-modification skip as `cve_fetch` (shared config key). |
+| `ghsa_fetch` | jobs/ghsa_fetch.py | Daily | Fetches GitHub Advisory Database entries matching any watchlist keyword. Tracks `github.last_fetch_at` for incremental runs. Applies the same re-modification skip as `cve_fetch`, scoped separately via `github.max_pub_mod_gap_days` (config, default 180d) since GitHub is a different source. |
 | `retention_cleanup` | jobs/retention_cleanup.py | Weekly | Prunes old CVEs / closed matches / job_runs per retention config. |
 | `manual_scan` | jobs/scan_now.py | On demand (API) | 8-step pipeline (CVE fetch → KEV → EPSS → watchlist fetch → GHSA fetch → per-asset fetch → outdated-CVE cleanup → match_scan) triggered from the Scan Now button. |
 
@@ -793,6 +801,7 @@ Double-submit cookie pattern:
 Renders on every page. Contains:
 
 - **Theme bootstrap** (inline `<script>` in `<head>`): reads `localStorage.cve_theme`, sets `data-bs-theme` and `data-theme` on `<html>` before CSS loads (no flash)
+- **Globals script** (before `app.js` loads): sets `window._uid`, `window._role`, `window._username`, and `window._newMatchWindowHours` (from `_ctx()`'s `new_match_window_hours`, i.e. the `ui.new_match_window_hours` config value) — the single source other JS files read for "is this new" cutoffs instead of hardcoding 24h.
 - **`<div id="sidebar">`**: navigation links, collapsible, `backdrop-filter: blur(20px)`
 - **`<div id="main-wrap">`**: contains `<header id="toolbar">` + `<main class="app-main">` + `<footer>`
   - `overflow-x: clip` on `#main-wrap` (⚠ creates stacking context — see §15)
@@ -831,7 +840,7 @@ Both included via `{% include "..." %}` inside `{% block page_modals %}`.
 ### `app.js` (global, always loaded)
 
 **Fetch + CSRF**
-- `window.api(url, options)` — fetch wrapper. Auto-injects `X-CSRF-Token` header from `cve_csrf` cookie on mutating requests. Skips `Content-Type` for `FormData`. Redirects to `/login` on 401. **Use this everywhere; never call `fetch()` directly.**
+- `window.api(url, options)` — fetch wrapper. Auto-injects `X-CSRF-Token` header from `cve_csrf` cookie on mutating requests. Skips `Content-Type` for `FormData`. Redirects to `/login` on 401. **Use this everywhere; never call `fetch()` directly.** On a network-layer failure (`fetch` throwing `TypeError` — e.g. `uvicorn --reload` dropping in-flight connections in dev), retries once after a 400ms delay, **only for idempotent methods** (GET/HEAD/OPTIONS) so a POST that already reached the server is never silently double-sent.
 
 **UI helpers**
 - `window.toast(msg, variant, duration, isHtml)` — slide-in toast. Variants: `success`/`danger`/`warning`/`info`.
@@ -840,6 +849,7 @@ Both included via `{% include "..." %}` inside `{% block page_modals %}`.
 - `window.severityBadge(sev)` → `<span class="badge severity-…">CRITICAL</span>`
 - `window.cvssAccessLabel(vector)` → "remote.anon" / "local.user" etc. from CVSS vector
 - `window.escapeHtml(s)` — canonical HTML escape. Other files use it directly or alias as `escHtml`.
+- `window.html` / `window.raw` — safe-by-default HTML template tag. `` html`<li>${value}</li>` `` escapes every interpolated value automatically (arrays are mapped + joined); wrap a string with `raw(s)` to mark it as pre-escaped/trusted markup to embed unescaped (e.g. output of another `html` call). Returns a `SafeHtml` object whose `toString()` yields the markup, so assigning the result straight to `.innerHTML` works. Used by `openCveDetail`, the CPE typeahead dropdown, and the command-palette result renderer — prefer this over manual string concatenation for any new HTML-building code so escaping can't be forgotten.
 
 **Shared renderers** (added in slice 3 to dedupe across pages)
 - `window.newStripHtml(kind)` — vertical `NEW` (cyan) or `UPD` (blue) strip for the left edge of a CVE card. `"new"` / `"changed"` / `null`.
@@ -861,7 +871,7 @@ Both included via `{% include "..." %}` inside `{% block page_modals %}`.
 - Notifications (bell icon) — polls `GET /api/notifications`, shows unread badge.
 
 ### `dashboard.js`
-Fetches all dashboard API endpoints on load. Renders KPIs, Chart.js timeline (via oat.min.js), top CVEs table, publish timeline. Uses `window.renderPagination` and `window.newStripHtml`.
+Fetches all dashboard API endpoints on load. Renders KPIs, Chart.js timeline (via oat.min.js), top CVEs table, publish timeline. Uses `window.renderPagination` and `window.newStripHtml`. The Vulnerabilities KPI group includes a "New" tile (`#kpi-vuln-new`) sourced from `overview.new_this_window`; its label (`#kpi-vuln-new-label`) is relabelled client-side to `"New (Nd)"`/`"New (Nh)"` from `overview.new_window_hours` so it never silently disagrees with the configured `ui.new_match_window_hours`.
 
 ### `assets.js`
 Asset list with client-side sort + server-side pagination (`window.renderPagination`). CSV import via `window.api()` (no bare `fetch`). Create/edit/delete/rescan asset. CPE autocomplete via `GET /api/assets/{id}/cpe-suggestions`.
@@ -870,13 +880,13 @@ Asset list with client-side sort + server-side pagination (`window.renderPaginat
 Single asset page. Version history accordion. Secondary CPEs table. Per-asset match list with status update dropdowns. Match modal uses `window.parseAffectedVersions` for the affected-versions block.
 
 ### `news.js`
-CVE intelligence feed. Client preferences saved to `localStorage` under `u<uid>_intel_prefs`. Watchlist cache uses the shared `window.watchlistCache*` helpers. Filters: date range, watchlist (`,`-separated), severity, KEV, EPSS min %, Changed (7d), New (24h), Hide unscored.
+CVE intelligence feed. Client preferences saved to `localStorage` under `u<uid>_intel_prefs`. Watchlist cache uses the shared `window.watchlistCache*` helpers. Filters: date range, watchlist (`,`-separated), severity, KEV, EPSS min %, Changed (7d), New, Hide unscored. The New cutoff reads `window._newMatchWindowHours` (falls back to 168h) instead of a hardcoded 24h.
 
 ### `github.js`
 GitHub Advisories feed. Shares the watchlist localStorage cache with `news.js`. Renders pills + collapse independently (different state shape).
 
 ### `matches.html` inline JS (no separate file)
-Full vulnerability list. Server-side pagination (`window.renderPagination`) and sort. Row selection → bulk status change. Column visibility toggle (localStorage; CSS rules cover `epss`, `kev`, `assets`, `access`, `detected`). All filter state preserved in URL params.
+Full vulnerability list. Server-side pagination (`window.renderPagination`) and sort. Row selection → bulk status change. Column visibility toggle (localStorage; CSS rules cover `epss`, `kev`, `assets`, `access`, `detected`). All filter state preserved in URL params. The `NEW` filter checkbox defaults to **checked** (`FILTER_DEFAULTS["filter-new"] = true`); its threshold and the row-level NEW badge both read `window._newMatchWindowHours` rather than a hardcoded 24h.
 
 ---
 
@@ -1051,7 +1061,9 @@ All runtime config lives in the `system_config` table, not in `.env` (env only h
 |---|---|---|
 | `app.*` | `app.name`, `app.support_email`, `app.footer_text` | |
 | `auth.*` | `auth.session_hours`, `auth.password_min_length`, `auth.password_require_*` | |
-| `nvd.*` | `nvd.api_key` (encrypted), `nvd.rate_limit_per_30s_*`, `nvd.kev_only`, `nvd.historical_start_date` | |
+| `nvd.*` | `nvd.api_key` (encrypted), `nvd.rate_limit_per_30s_*`, `nvd.kev_only`, `nvd.historical_start_date`, `nvd.max_pub_mod_gap_days` (default 180 — skip `cve_fetch`/`watchlist_fetch` re-modifications older than this pub→mod gap; `0` disables) | |
+| `github.*` | `github.max_pub_mod_gap_days` (default 180 — same policy as `nvd.max_pub_mod_gap_days`, scoped separately for `ghsa_fetch`), `github.last_fetch_at` | |
+| `ui.*` | `ui.new_match_window_hours` (default 168 — the "new" cutoff for the Vulnerabilities page default filter, NEW badges, and the dashboard "New this window" tile), `ui.escalation_recency_days` (default 30 — bounds how far back a CVE's `published_date` can be and still count toward the post-scan escalated/new-KEV notification badges) | |
 | `display.*` | `display.default_dashboard_range_days`, `display.default_news_window_days`, `display.severity_colors` | |
 | `philosophy.*` | `philosophy.title`, `philosophy.content` | Dashboard hero section |
 | `retention.*` | `retention.cve_days`, `retention.match_days`, `retention.job_run_days` | |
@@ -1108,7 +1120,7 @@ Bootstrap JS sets `element.style.display = 'block'` as an inline style when show
 
 ### Rule 7: Shared JS helpers live in `app.js`; never re-implement per page
 
-The cross-cutting helpers documented in §12 (`renderPagination`, `epssBadgeHtml`, `newStripHtml`, `parseAffectedVersions`, `escapeHtml`, `watchlistCache*`) live on `window.*` in `app.js`. Per-page scripts call them — they don't re-implement. Adding a new helper that's used by two or more pages: put it in `app.js`, not in the first consumer. The same rule for backend cuts across `api/_filters.py` (`apply_text_search`, `ignored_cves_subquery`), `services/_cached.py` (`CachedSingleton`), `nvd_client._paginate`, `tests/conftest.make_nvd_cve_dict`, and `utils/time.utc_naive_now`.
+The cross-cutting helpers documented in §12 (`renderPagination`, `epssBadgeHtml`, `newStripHtml`, `parseAffectedVersions`, `escapeHtml`, `html`/`raw`, `watchlistCache*`) live on `window.*` in `app.js`. Per-page scripts call them — they don't re-implement. Adding a new helper that's used by two or more pages: put it in `app.js`, not in the first consumer. The same rule for backend cuts across `api/_filters.py` (`apply_text_search`, `ignored_cves_subquery`), `api/_intel.py` (`build_intel_query`, shared by news/export/dashboard/watchlist), `services/_cached.py` (`CachedSingleton`), `nvd_client._paginate`, `tests/conftest.make_nvd_cve_dict`, and `utils/time.utc_naive_now`.
 
 ### Rule 8: Page-route auth must mirror API-deps auth
 
