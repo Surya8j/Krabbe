@@ -13,11 +13,13 @@ from app.utils.schemas import UTCModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.api._filters import like_escape
 from app.api.deps import current_user, request_context, verify_csrf
 from app.database import get_db
 from app.models import Asset, AssetCVEMatch, CVECache, User
 from app.schemas.common import Page, StatusResponse
 from app.services.audit_service import write_audit
+from app.services.config_service import config
 
 
 router = APIRouter(prefix="/api/matches", tags=["matches"])
@@ -75,17 +77,18 @@ def _apply_q_filter(qry, q: Optional[str]):
         if t.lower().startswith("cve:"):
             val = t[4:].strip()
             if val:
-                conditions.append(AssetCVEMatch.cve_id.ilike(f"%{val}%"))
+                conditions.append(AssetCVEMatch.cve_id.ilike(f"%{like_escape(val)}%", escape="\\"))
         else:
+            esc = like_escape(t)
             conditions.append(or_(
-                AssetCVEMatch.cve_id.ilike(f"%{t}%"),
-                CVECache.description.ilike(f"%{t}%"),
-                CVECache.severity.ilike(f"%{t}%"),
-                AssetCVEMatch.status.ilike(f"%{t}%"),
-                AssetCVEMatch.notes.ilike(f"%{t}%"),
-                Asset.vendor.ilike(f"%{t}%"),
-                Asset.product.ilike(f"%{t}%"),
-                Asset.hostname.ilike(f"%{t}%"),
+                AssetCVEMatch.cve_id.ilike(f"%{esc}%", escape="\\"),
+                CVECache.description.ilike(f"%{esc}%", escape="\\"),
+                CVECache.severity.ilike(f"%{esc}%", escape="\\"),
+                AssetCVEMatch.status.ilike(f"%{esc}%", escape="\\"),
+                AssetCVEMatch.notes.ilike(f"%{esc}%", escape="\\"),
+                Asset.vendor.ilike(f"%{esc}%", escape="\\"),
+                Asset.product.ilike(f"%{esc}%", escape="\\"),
+                Asset.hostname.ilike(f"%{esc}%", escape="\\"),
             ))
     if conditions:
         qry = qry.filter(or_(*conditions))
@@ -136,7 +139,8 @@ def list_matches(
     if kev_only:
         qry = qry.filter(CVECache.is_kev.is_(True))
     if new_only:
-        qry = qry.filter(AssetCVEMatch.detected_at >= datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24))
+        window_hours = int(config.get("ui.new_match_window_hours", 168))
+        qry = qry.filter(AssetCVEMatch.detected_at >= datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=window_hours))
     if epss_min is not None:
         qry = qry.filter(CVECache.epss_score >= epss_min)
     if published_after is not None:
@@ -241,7 +245,8 @@ def matches_stats(
     if kev_only:
         qry = qry.filter(CVECache.is_kev.is_(True))
     if new_only:
-        threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+        window_hours = int(config.get("ui.new_match_window_hours", 168))
+        threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=window_hours)
         new_cve_ids = (
             db.query(AssetCVEMatch.cve_id)
             .group_by(AssetCVEMatch.cve_id)
@@ -320,11 +325,12 @@ def list_matches_by_cve(
         if kev_only:
             qry = qry.filter(CVECache.is_kev.is_(True))
         if new_only:
-            # Align with /api/matches semantics: a CVE is "new (24h)" if it
-            # has at least one match newer than the threshold. Using max(...)
-            # ensures the per-CVE grouped view returns the same set of CVEs
-            # that the per-match list view would.
-            threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+            # Align with /api/matches semantics: a CVE is "new" if it has at
+            # least one match newer than the ui.new_match_window_hours cutoff.
+            # Using max(...) ensures the per-CVE grouped view returns the same
+            # set of CVEs that the per-match list view would.
+            window_hours = int(config.get("ui.new_match_window_hours", 168))
+            threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=window_hours)
             new_cve_ids = (
                 db.query(AssetCVEMatch.cve_id)
                 .group_by(AssetCVEMatch.cve_id)

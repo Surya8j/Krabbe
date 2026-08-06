@@ -30,6 +30,8 @@ class Overview(BaseModel):
     wip: int
     mitigated: int
     kev_open: int
+    new_this_window: int
+    new_window_hours: int
     by_severity: dict[str, int]
     last_sync: Optional[str]
     last_sync_count: Optional[int]
@@ -118,12 +120,30 @@ def overview(
         .scalar() or 0
     )
 
+    # Count of distinct CVEs whose newest match landed within the "new" window.
+    # Uses AssetCVEMatch.detected_at (not CVECache.first_cached_at) so this
+    # tile counts NEW DETECTIONS on the fleet, not new NVD entries in the
+    # cache. A re-modified 2020 CVE that maps to no new asset does not bump
+    # this counter.
+    new_window_hours = int(config.get("ui.new_match_window_hours", 168))
+    new_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=new_window_hours)
+    new_this_window = (
+        db.query(func.count(AssetCVEMatch.cve_id.distinct()))
+        .filter(
+            AssetCVEMatch.detected_at >= new_cutoff,
+            AssetCVEMatch.status.in_(("open", "wip")),
+        )
+        .scalar() or 0
+    )
+
     return Overview(
         total_assets=total_assets,
         open_matches=int(status_counts.get("open", 0)),
         wip=int(status_counts.get("wip", 0)),
         mitigated=int(status_counts.get("mitigated", 0)),
         kev_open=int(kev_open),
+        new_this_window=int(new_this_window),
+        new_window_hours=new_window_hours,
         by_severity={k or "UNKNOWN": int(v) for k, v in by_sev.items()},
         last_sync=last_run.completed_at.isoformat() + "Z" if last_run and last_run.completed_at else None,
         last_sync_count=last_run.items_processed if last_run else None,

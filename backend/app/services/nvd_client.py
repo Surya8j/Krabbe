@@ -84,7 +84,19 @@ async def _request(client: httpx.AsyncClient, url: str, params: dict) -> dict[st
     for attempt in range(attempts):
         await _limiter.acquire(_max_per_window())
         try:
-            r = await client.get(url, params=params, headers=headers, timeout=_request_timeout())
+            timeout = _request_timeout()
+            # httpx's own `timeout=` is a *per-read* timeout: it resets on
+            # every chunk received, so a response NVD trickles out slowly
+            # enough to never go quiet for a full `timeout` window can run
+            # far longer than intended without httpx ever raising anything —
+            # observed in practice as a request hanging for 20+ minutes with
+            # an established connection and near-zero CPU use, no exception,
+            # no retry. asyncio.wait_for enforces a hard wall-clock deadline
+            # regardless of how the underlying I/O behaves, closing that gap.
+            r = await asyncio.wait_for(
+                client.get(url, params=params, headers=headers, timeout=timeout),
+                timeout=timeout,
+            )
             if r.status_code == 200:
                 return r.json()
             if r.status_code in (403, 429, 500, 503):
@@ -96,7 +108,8 @@ async def _request(client: httpx.AsyncClient, url: str, params: dict) -> dict[st
                 await asyncio.sleep(wait)
                 continue
             r.raise_for_status()
-        except (httpx.TimeoutException, httpx.NetworkError) as e:
+        except (httpx.TimeoutException, httpx.NetworkError,
+                httpx.RemoteProtocolError, asyncio.TimeoutError) as e:
             last_exc = e
             # DNS failures won't resolve in 6-12 s — fail fast so jobs surface
             # the underlying "network broken" diagnosis instead of grinding

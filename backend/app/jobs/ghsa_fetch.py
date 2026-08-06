@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.jobs.tracked import tracked_job, update_progress
 from app.services.config_service import config
-from app.services.ghsa_ingest import upsert_ghsa
+from app.services.ghsa_ingest import _parse_dt, upsert_ghsa
 from app.services.github_client import iter_advisories
 
 _LAST_FETCH_KEY = "github.last_fetch_at"
@@ -114,8 +114,15 @@ async def _fetch_async(db: Session, run_id: int) -> dict:
             )
         logger.info(f"ghsa_fetch: full window — after {published_after.date()} | keywords: {len(keywords)}")
 
+    # Skip re-modifications where the advisory was published more than
+    # gap_days before this update. Same policy as cve_fetch (migration 0031);
+    # separate GHSA-scoped config since GitHub is a different source and may
+    # want a different tolerance. Set to 0 to disable.
+    gap_days = int(config.get("github.max_pub_mod_gap_days", 180))
+
     imported = 0
     skipped = 0
+    skipped_gap = 0
     failed = 0
     failed_ids: list[str] = []
 
@@ -136,6 +143,13 @@ async def _fetch_async(db: Session, run_id: int) -> dict:
             logger.debug(f"ghsa_fetch: advisory missing ghsa_id, keys={list(advisory.keys())[:10]}")
             skipped += 1
             continue
+
+        if gap_days > 0:
+            pub = _parse_dt(advisory.get("published_at"))
+            upd = _parse_dt(advisory.get("updated_at"))
+            if pub and upd and upd > pub and (upd - pub).days > gap_days:
+                skipped_gap += 1
+                continue
         try:
             with db.begin_nested():
                 upsert_ghsa(advisory, db)
@@ -152,6 +166,7 @@ async def _fetch_async(db: Session, run_id: int) -> dict:
             update_progress(
                 db, run_id,
                 f"Imported {imported} advisories, {skipped} skipped (last: {ghsa_id})"
+                + (f", {skipped_gap} skipped (gap>{gap_days}d)" if skipped_gap else "")
                 + (f", {failed} failed" if failed else ""),
             )
 
@@ -160,7 +175,16 @@ async def _fetch_async(db: Session, run_id: int) -> dict:
     if not _is_cancelled(run_id):
         _save_last_fetch(db, now)
 
-    return {"imported": imported, "failed": failed, "failed_ids": failed_ids, "skipped": skipped}
+    if skipped_gap:
+        logger.info(f"ghsa_fetch: skipped {skipped_gap} re-modifications (pub→upd gap > {gap_days}d)")
+
+    return {
+        "imported": imported,
+        "failed": failed,
+        "failed_ids": failed_ids,
+        "skipped": skipped,
+        "skipped_gap": skipped_gap,
+    }
 
 
 @tracked_job("ghsa_fetch")

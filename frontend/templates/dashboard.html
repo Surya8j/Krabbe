@@ -32,13 +32,18 @@
       </div>
 
       <!-- Vulnerabilities — open-only, mirrors the Vulnerabilities page
-           default filter (/api/matches/stats?status=open). -->
+           default filter (/api/matches/stats?status=open). "New" counts
+           distinct open/wip CVEs detected within ui.new_match_window_hours. -->
       <div class="dash-stat-group dash-stat-group-vulns">
         <div class="dash-stat-group-title">Vulnerabilities</div>
         <div class="dash-stat-group-row">
           <div class="dash-stat-item">
             <span class="dash-stat-label">Total</span>
             <span class="dash-stat-value" id="kpi-vuln-total">—</span>
+          </div>
+          <div class="dash-stat-item">
+            <span class="dash-stat-label" id="kpi-vuln-new-label">New</span>
+            <span class="dash-stat-value" id="kpi-vuln-new">—</span>
           </div>
           <div class="dash-stat-item">
             <span class="dash-stat-label stat-critical">Critical</span>

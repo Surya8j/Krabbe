@@ -72,7 +72,7 @@
           <label class="form-check-label" for="filter-kev">KEV</label>
         </div>
         <div class="form-check mt-1">
-          <input class="form-check-input" type="checkbox" id="filter-new">
+          <input class="form-check-input" type="checkbox" id="filter-new" checked>
           <label class="form-check-label" for="filter-new">NEW</label>
         </div>
       </div>
@@ -175,7 +175,7 @@ function _showSkeletonTable() {
   ).join("");
 }
 
-const FILTER_DEFAULTS = { "filter-q": "", "filter-status": "open", "filter-severity": "", "filter-epss": "", "filter-published": "", "filter-introduced": "", "filter-kev": false, "filter-new": false };
+const FILTER_DEFAULTS = { "filter-q": "", "filter-status": "open", "filter-severity": "", "filter-epss": "", "filter-published": "", "filter-introduced": "", "filter-kev": false, "filter-new": true };
 const CACHE_KEY = "u" + window._uid + "_matches_filters";
 
 function saveFilters() {
@@ -187,6 +187,7 @@ function saveFilters() {
     "filter-published":  document.getElementById("filter-published").value,
     "filter-introduced": document.getElementById("filter-introduced").value,
     "filter-kev":        document.getElementById("filter-kev").checked,
+    "filter-new":        document.getElementById("filter-new").checked,
     "sort_by":           _s.sort_by,
     "sort_dir":          _s.sort_dir,
   };
@@ -204,6 +205,7 @@ function restoreFilters() {
     if (v["filter-published"]  !== undefined) document.getElementById("filter-published").value  = v["filter-published"];
     if (v["filter-introduced"] !== undefined) document.getElementById("filter-introduced").value = v["filter-introduced"];
     if (v["filter-kev"]        !== undefined) document.getElementById("filter-kev").checked      = v["filter-kev"];
+    if (v["filter-new"]        !== undefined) document.getElementById("filter-new").checked      = v["filter-new"];
     if (v["sort_by"]           !== undefined) { _s.sort_by = v["sort_by"]; _s.sort_dir = v["sort_dir"] || "desc"; }
     updateClearBtn(v);
   } catch (_) {}
@@ -222,6 +224,7 @@ function clearFilters() {
   document.getElementById("filter-published").value  = FILTER_DEFAULTS["filter-published"];
   document.getElementById("filter-introduced").value = FILTER_DEFAULTS["filter-introduced"];
   document.getElementById("filter-kev").checked      = FILTER_DEFAULTS["filter-kev"];
+  document.getElementById("filter-new").checked      = FILTER_DEFAULTS["filter-new"];
   localStorage.removeItem(CACHE_KEY);
   document.getElementById("clear-filters-btn").classList.add("d-none");
   _selectAllPages = false;
@@ -411,12 +414,12 @@ async function load() {
   _shiftAnchor = null;
   const tbody = document.querySelector("#matches-table tbody");
   tbody.innerHTML = "";
-  const _24hAgo = new Date(Date.now() - 24 * 3600 * 1000);
+  const _newThreshold = new Date(Date.now() - (window._newMatchWindowHours || 168) * 3600 * 1000);
   const _toUtc = s => s ? new Date(s.endsWith('Z') ? s : s + 'Z') : null;
   data.items.forEach(m => {
     const tr = document.createElement("tr");
     const allChecked = m.match_ids.every(id => _selected.has(id));
-    const isNew = m.detected_at && _toUtc(m.detected_at) > _24hAgo;
+    const isNew = m.detected_at && _toUtc(m.detected_at) > _newThreshold;
     const newBadge = isNew ? "<span class='badge badge-new ms-1'>NEW</span>" : "";
     const assetCell = m.asset_count === 1
       ? "<a href='/assets/" + m.assets[0].id + "'>" + escapeHtml(m.assets[0].label) + "</a>"
@@ -478,6 +481,7 @@ async function load() {
       || _f("filter-severity").value
       || _f("filter-status").value !== "open"
       || _f("filter-kev").checked
+      || _f("filter-new").checked
       || _f("filter-epss").value
       || _f("filter-published").value
       || _f("filter-introduced").value);

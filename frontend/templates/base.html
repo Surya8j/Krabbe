@@ -305,7 +305,7 @@
 </div>
 {% endif %}
 
-<script>window._uid = {% if user %}{{ user.id|tojson }}{% else %}0{% endif %}; window._role = {% if user %}{{ user.role|tojson }}{% else %}""{% endif %}; window._username = {% if user %}{{ user.username|tojson }}{% else %}""{% endif %};</script>
+<script>window._uid = {% if user %}{{ user.id|tojson }}{% else %}0{% endif %}; window._role = {% if user %}{{ user.role|tojson }}{% else %}""{% endif %}; window._username = {% if user %}{{ user.username|tojson }}{% else %}""{% endif %}; window._newMatchWindowHours = {{ new_match_window_hours|default(168)|tojson }};</script>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
 <script src="/static/js/oat.min.js" defer></script>
 <script src="/static/js/app.js?v={{ sv }}" defer></script>
