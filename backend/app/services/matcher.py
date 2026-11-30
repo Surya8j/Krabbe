@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import re
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Callable, Iterable, NamedTuple, Optional
@@ -67,8 +68,8 @@ class _AssetVersion:
     parse_error: Optional[str]
 
 
-def _parse_asset_version(asset_version: str, asset_version_type: str) -> _AssetVersion:
-    if asset_version in ("*", "-", ""):
+def _parse_asset_version(asset_version: str | None, asset_version_type: str) -> _AssetVersion:
+    if not asset_version or asset_version in ("*", "-", ""):
         return _AssetVersion(is_wildcard=True, parsed=None, parse_error=None)
     try:
         return _AssetVersion(
@@ -117,7 +118,7 @@ def _check_in_range(
     if not has_bounds:
         # Exact-version vulnerability — compare against version embedded in CPE.
         if cpe_criteria_version in ("*", "-", ""):
-            return "no_match", "wildcard CPE without bounds"
+            return "match", "all versions vulnerable (wildcard criteria)"
         try:
             target = parse_as(cpe_criteria_version, asset_version_type)
         except VersionParseError as e:
@@ -138,16 +139,15 @@ def _check_in_range(
     elif vse:
         try:
             start_v = parse_as(vse, asset_version_type)
-            start_inclusive = False
         except VersionParseError as e:
             return "parse_error", f"versionStartExcluding: {e}"
+        start_inclusive = False
 
     end_v: VersionObject | None = None
-    end_inclusive = False
+    end_inclusive = True
     if vei:
         try:
             end_v = parse_as(vei, asset_version_type)
-            end_inclusive = True
         except VersionParseError as e:
             return "parse_error", f"versionEndIncluding: {e}"
     elif vee:
@@ -155,68 +155,155 @@ def _check_in_range(
             end_v = parse_as(vee, asset_version_type)
         except VersionParseError as e:
             return "parse_error", f"versionEndExcluding: {e}"
-
-    # Open-ended range (start bound only, no upper cap) — treat conservatively.
-    # NVD data with no versionEnd* almost always means incomplete data; silently
-    # matching all future versions would create unbounded false positives.
-    if start_v is not None and end_v is None:
-        return "parse_error", f"open-ended range (start={vsi or vse}, no upper bound) — review manually"
+        end_inclusive = False
 
     try:
-        ok = in_range(
+        matched = in_range(
             asset_v,
-            start=start_v, end=end_v,
-            start_inclusive=start_inclusive, end_inclusive=end_inclusive,
+            start=start_v,
+            end=end_v,
+            start_inclusive=start_inclusive,
+            end_inclusive=end_inclusive,
         )
     except IncomparableVersionsError as e:
         return "parse_error", str(e)
 
-    detail = f"start={vsi or vse}, end={vei or vee}"
-    return ("match" if ok else "no_match", detail)
+    return ("match" if matched else "no_match",
+            _format_bounds(vsi, vse, vei, vee))
+
+
+def _format_bounds(
+    vsi: str | None, vse: str | None, vei: str | None, vee: str | None,
+) -> str:
+    parts = []
+    if vsi:
+        parts.append(f">={vsi}")
+    elif vse:
+        parts.append(f">{vse}")
+    if vei:
+        parts.append(f"<={vei}")
+    elif vee:
+        parts.append(f"<{vee}")
+    return " ".join(parts) if parts else "unbounded"
 
 
 # ---------- CVE config tree evaluation ----------
 
 
 def _cpe_version_field(cpe: str) -> str:
-    """Sixth colon-separated field in a CPE 2.3 string."""
-    parts = cpe.split(":")
-    return parts[5] if len(parts) >= 6 else "*"
+    """Sixth colon-separated field in a CPE 2.3 string (plus update field if present)."""
+    # Split on unescaped colons
+    parts = re.split(r"(?<!\\):", cpe)
+    if len(parts) < 6:
+        return "*"
+    ver = parts[5]
+    if ver in ("*", "-", ""):
+        return ver
+    if len(parts) >= 7 and parts[6] not in ("*", "-", ""):
+        return f"{ver}-{parts[6]}"
+    return ver
 
 
 def _evaluate_node_for_asset(
     node: dict, asset_cpe_prefix: str, asset_version: str, asset_version_type: str,
     *, parsed_asset: "_AssetVersion | None" = None,
 ) -> tuple[str, str | None]:
-    """Within a node, evaluate cpeMatch entries (treated as OR within a node).
+    """Within a node, evaluate cpeMatch entries and recursively evaluate nested
+    children nodes, combining results according to the node's operator (OR/AND)
+    and child negate flags.
 
-    Returns ('match' | 'no_match' | 'parse_error' | 'irrelevant', detail).
-    'irrelevant' = no cpeMatch in this node references the asset's CPE prefix.
+    Returns ('match' | 'no_match' | 'needs_review' | 'parse_error' | 'irrelevant', detail).
+    'irrelevant' = no cpeMatch in this node (or its children) references the asset's CPE prefix.
     """
-    saw_relevant = False
-    last_parse_error: str | None = None
+    op = (node.get("operator") or "OR").upper()
+    sub_results: list[tuple[str, str | None]] = []
+    saw_foreign_requirement = False
 
-    for m in node.get("cpeMatch", []):
+    # 1. Evaluate direct cpeMatch entries on this node
+    direct_saw_relevant = False
+    direct_matched = False
+    direct_match_detail: str | None = None
+    direct_parse_error: str | None = None
+
+    cpe_matches = node.get("cpeMatch", [])
+    if op == "AND":
+        for m in cpe_matches:
+            p = cpe_prefix_from_full(m.get("criteria", ""))
+            if p and p != asset_cpe_prefix:
+                saw_foreign_requirement = True
+                break
+
+    for m in cpe_matches:
         if not m.get("vulnerable", False):
             continue
         criteria = m.get("criteria", "")
         prefix = cpe_prefix_from_full(criteria)
         if prefix != asset_cpe_prefix:
             continue
-        saw_relevant = True
+        direct_saw_relevant = True
         version_field = _cpe_version_field(criteria)
         result, detail = _check_in_range(
             asset_version, asset_version_type, m, version_field,
             parsed_asset=parsed_asset)
         if result == "match":
-            return "match", detail
+            direct_matched = True
+            direct_match_detail = detail
+            break
         if result == "parse_error":
-            last_parse_error = detail
+            direct_parse_error = detail
 
-    if not saw_relevant:
+    if direct_saw_relevant:
+        if direct_matched:
+            sub_results.append(("match", direct_match_detail))
+        elif direct_parse_error:
+            sub_results.append(("parse_error", direct_parse_error))
+        else:
+            sub_results.append(("no_match", None))
+
+    # 2. Evaluate nested children nodes
+    for child in node.get("children", []):
+        c_res, c_detail = _evaluate_node_for_asset(
+            child, asset_cpe_prefix, asset_version, asset_version_type,
+            parsed_asset=parsed_asset,
+        )
+        if c_res == "irrelevant":
+            if op == "AND" and not child.get("negate", False):
+                saw_foreign_requirement = True
+            continue
+        if child.get("negate", False) and c_res in ("match", "no_match"):
+            c_res = "no_match" if c_res == "match" else "match"
+        sub_results.append((c_res, c_detail))
+
+    if not sub_results:
         return "irrelevant", None
-    if last_parse_error:
-        return "parse_error", last_parse_error
+
+    if op == "AND":
+        if any(r == "no_match" for r, _ in sub_results):
+            return "no_match", None
+        for r, d in sub_results:
+            if r == "parse_error":
+                return "parse_error", d or ""
+        for r, d in sub_results:
+            if r == "needs_review":
+                return "needs_review", d or "AND-node has unverifiable component(s)"
+        if saw_foreign_requirement:
+            return (
+                "needs_review",
+                "AND-node has unverifiable component(s); only the asset's component matched",
+            )
+        last_detail = next((d for r, d in reversed(sub_results) if r == "match" and d), None)
+        return "match", last_detail or "child node hit"
+
+    # Default OR semantics across sub_results
+    for r, d in sub_results:
+        if r == "match":
+            return "match", d or "child node hit"
+    for r, d in sub_results:
+        if r == "needs_review":
+            return "needs_review", d or ""
+    for r, d in sub_results:
+        if r == "parse_error":
+            return "parse_error", d or ""
     return "no_match", None
 
 
@@ -252,7 +339,10 @@ def evaluate_cve_for_asset(
         nodes = cfg.get("nodes", [])
         relevant_in_config = False
         node_match_in_config = False
+        node_no_match_in_config = False
+        node_irrelevant_in_config = False
         node_match_detail: str | None = None
+        node_needs_review_details: list[str] = []
         node_parse_errors: list[str] = []
 
         for node in nodes:
@@ -262,6 +352,8 @@ def evaluate_cve_for_asset(
                 parsed_asset=av,
             )
             if result == "irrelevant":
+                if not negate:
+                    node_irrelevant_in_config = True
                 continue
             relevant_in_config = True
             saw_any_relevant = True
@@ -271,6 +363,10 @@ def evaluate_cve_for_asset(
             if effective == "match":
                 node_match_in_config = True
                 node_match_detail = detail
+            elif effective == "no_match":
+                node_no_match_in_config = True
+            elif effective == "needs_review":
+                node_needs_review_details.append(detail or "AND-node requires review")
             elif effective == "parse_error":
                 node_parse_errors.append(detail or "")
 
@@ -280,14 +376,24 @@ def evaluate_cve_for_asset(
         if op == "OR" or len(nodes) == 1:
             if node_match_in_config:
                 return "match", node_match_detail or "OR-node hit"
+            if node_needs_review_details:
+                and_partial_hits.extend(node_needs_review_details)
+            if node_parse_errors:
+                parse_errors.extend(node_parse_errors)
         else:  # AND across nodes
-            if node_match_in_config:
+            if node_no_match_in_config:
+                continue
+            if node_parse_errors:
+                parse_errors.extend(node_parse_errors)
+            elif node_needs_review_details:
+                and_partial_hits.extend(node_needs_review_details)
+            elif node_match_in_config:
+                if not node_irrelevant_in_config:
+                    return "match", node_match_detail or "AND-config hit"
                 and_partial_hits.append(
                     f"AND-config has {len(nodes)} nodes; only the asset's component "
                     f"could be verified — other components unknown"
                 )
-        if node_parse_errors:
-            parse_errors.extend(node_parse_errors)
 
     if and_partial_hits:
         return "needs_review", "; ".join(and_partial_hits[:3])
@@ -337,7 +443,7 @@ def _evaluate_prefix(
         elif result == "needs_review":
             outcomes.append(MatchOutcome(
                 cve_id=cve.cve_id, match_type=match_type,
-                confidence="medium", status="open", reason=reason,
+                confidence="medium", status="needs_review", reason=reason,
             ))
     return outcomes
 
@@ -345,27 +451,38 @@ def _evaluate_prefix(
 def _evaluate_vendor_product(
     asset: Asset,
     cves: Iterable[CVECache],
-    prefix_by_cve: dict[str, str],
+    prefixes_by_cve: dict[str, list[str] | str],
 ) -> list[MatchOutcome]:
     """Fallback evaluator for assets with no CPE — every match is medium-
     confidence ``vendor_product_match`` regardless of bounds outcome."""
     parsed = _parse_asset_version(asset.version_nvd, asset.version_type)
     outcomes: list[MatchOutcome] = []
     for cve in cves:
-        prefix = prefix_by_cve.get(cve.cve_id)
-        if not prefix:
+        raw_prefixes = prefixes_by_cve.get(cve.cve_id)
+        if not raw_prefixes:
             continue
-        result, detail = evaluate_cve_for_asset(
-            cve.configurations, prefix, asset.version_nvd, asset.version_type,
-            parsed_asset=parsed,
-        )
-        if result in ("match", "needs_review"):
+        prefixes = [raw_prefixes] if isinstance(raw_prefixes, str) else raw_prefixes
+        best_result: str | None = None
+        best_detail: str | None = None
+        for prefix in prefixes:
+            result, detail = evaluate_cve_for_asset(
+                cve.configurations, prefix, asset.version_nvd, asset.version_type,
+                parsed_asset=parsed,
+            )
+            if result == "match":
+                best_result = "match"
+                best_detail = detail
+                break
+            if result == "needs_review" and best_result is None:
+                best_result = "needs_review"
+                best_detail = detail
+        if best_result in ("match", "needs_review"):
             outcomes.append(MatchOutcome(
                 cve_id=cve.cve_id,
                 match_type="vendor_product_match",
                 confidence="medium",
-                status="open",
-                reason=detail or "matched without explicit CPE on asset",
+                status="needs_review" if best_result == "needs_review" else "open",
+                reason=best_detail or "matched without explicit CPE on asset",
             ))
     return outcomes
 
@@ -393,31 +510,38 @@ def _fetch_cves_for_prefix(prefix: str, db: Session) -> list[CVECache]:
 
 def _fetch_vp_for_asset(
     asset: Asset, db: Session,
-) -> tuple[list[CVECache], dict[str, str]]:
+) -> tuple[list[CVECache], dict[str, list[str]]]:
     rows = db.execute(
         text(
             "SELECT DISTINCT cve_id, cpe_prefix FROM cve_affected_products "
-            "WHERE vendor = :v AND product = :p"
+            "WHERE LOWER(vendor) = :v AND LOWER(product) = :p"
         ),
-        {"v": asset.vendor.lower(), "p": asset.product.lower()},
+        {"v": (asset.vendor or "").lower(), "p": (asset.product or "").lower()},
     ).fetchall()
     if not rows:
         return [], {}
-    prefix_by_cve: dict[str, str] = {row[0]: row[1] for row in rows}
+    prefixes_by_cve: dict[str, list[str]] = {}
+    for cve_id, cpe_prefix in rows:
+        prefixes = prefixes_by_cve.setdefault(cve_id, [])
+        if cpe_prefix not in prefixes:
+            prefixes.append(cpe_prefix)
     cves = list(db.query(CVECache).filter(
-        CVECache.cve_id.in_(list(prefix_by_cve.keys())),
+        CVECache.cve_id.in_(list(prefixes_by_cve.keys())),
         CVECache.is_rejected.is_(False),
     ).all())
-    return cves, prefix_by_cve
+    return cves, prefixes_by_cve
 
 
 # ---------- orchestration --------------------------------------------------
+
+_CONF_RANK = {"low": 0, "medium": 1, "high": 2}
+_STATUS_RANK = {"needs_review": 0, "open": 1}
 
 
 def _match_asset_with_fetcher(
     asset: Asset,
     fetch_prefix: Callable[[str], Iterable[CVECache]],
-    fetch_vp: Callable[[Asset], tuple[Iterable[CVECache], dict[str, str]]],
+    fetch_vp: Callable[[Asset], tuple[Iterable[CVECache], dict[str, list[str] | str]]],
 ) -> list[MatchOutcome]:
     """Walk the asset's primary CPE (or vendor/product fallback) + every
     secondary component CPE. Both the rescan path and the bulk-scan path
@@ -426,14 +550,25 @@ def _match_asset_with_fetcher(
     Earlier this lived twice (``match_asset`` for DB-backed, ``_match_asset_cached``
     for dict-backed) with byte-identical orchestration — see git history if
     you're curious why the indirection."""
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     outcomes: list[MatchOutcome] = []
 
     def add(new: list[MatchOutcome]) -> None:
         for o in new:
             if o.cve_id not in seen:
-                seen.add(o.cve_id)
+                seen[o.cve_id] = len(outcomes)
                 outcomes.append(o)
+            else:
+                idx = seen[o.cve_id]
+                prev = outcomes[idx]
+                if (
+                    _STATUS_RANK.get(o.status, 0),
+                    _CONF_RANK.get(o.confidence, 0),
+                ) > (
+                    _STATUS_RANK.get(prev.status, 0),
+                    _CONF_RANK.get(prev.confidence, 0),
+                ):
+                    outcomes[idx] = o
 
     # Primary CPE / vendor-product fallback
     if asset.cpe_string:
@@ -442,8 +577,8 @@ def _match_asset_with_fetcher(
             prefix, asset.version_nvd, asset.version_type, fetch_prefix(prefix),
         ))
     else:
-        cves, prefix_by_cve = fetch_vp(asset)
-        add(_evaluate_vendor_product(asset, cves, prefix_by_cve))
+        cves, prefixes_by_cve = fetch_vp(asset)
+        add(_evaluate_vendor_product(asset, cves, prefixes_by_cve))
 
     # Secondary / component CPEs (e.g. linux_kernel on an Ubuntu host)
     for sec in (asset.secondary_cpes or []):
@@ -504,19 +639,24 @@ def persist_outcomes(asset: Asset, outcomes: list[MatchOutcome], db: Session) ->
         ).options(load_only(
             AssetCVEMatch.id, AssetCVEMatch.cve_id,
             AssetCVEMatch.match_confidence, AssetCVEMatch.match_type,
-            AssetCVEMatch.needs_review_reason,
+            AssetCVEMatch.needs_review_reason, AssetCVEMatch.status,
         )).all()
     }
     inserted = 0
+    updated = 0
     for o in outcomes:
         match = existing.get(o.cve_id)
         if match is not None:
-            if (match.match_confidence != o.confidence
-                    or match.match_type != o.match_type
-                    or match.needs_review_reason != o.reason):
-                match.match_confidence = o.confidence
-                match.match_type = o.match_type
-                match.needs_review_reason = o.reason
+            if match.status in ("open", "needs_review"):
+                if (match.match_confidence != o.confidence
+                        or match.match_type != o.match_type
+                        or match.needs_review_reason != o.reason
+                        or match.status != o.status):
+                    match.match_confidence = o.confidence
+                    match.match_type = o.match_type
+                    match.needs_review_reason = o.reason
+                    match.status = o.status
+                    updated += 1
             continue
         new_match = AssetCVEMatch(
             asset_id=asset.id,
@@ -529,7 +669,7 @@ def persist_outcomes(asset: Asset, outcomes: list[MatchOutcome], db: Session) ->
         db.add(new_match)
         existing[o.cve_id] = new_match
         inserted += 1
-    if inserted:
+    if inserted or updated:
         db.flush()
     return inserted
 
@@ -537,7 +677,7 @@ def persist_outcomes(asset: Asset, outcomes: list[MatchOutcome], db: Session) ->
 def _match_asset_cached(
     asset: Asset,
     prefix_to_cve_ids: dict[str, set[str]],
-    vp_to_info: dict[tuple[str, str], dict[str, str]],
+    vp_to_info: dict[tuple[str, str], dict[str, list[str]]],
     cve_by_id: dict[str, CVECache],
 ) -> list[MatchOutcome]:
     """Bulk-scan path: same orchestration as ``match_asset`` but with
@@ -547,11 +687,11 @@ def _match_asset_cached(
         return [cve_by_id[cid] for cid in prefix_to_cve_ids.get(prefix, set())
                 if cid in cve_by_id]
 
-    def fetch_vp(a) -> tuple[list[_PlainCVE], dict[str, str]]:
-        pair = (a.vendor.lower(), a.product.lower())
-        prefix_by_cve = vp_to_info.get(pair, {})
-        cves = [cve_by_id[cid] for cid in prefix_by_cve if cid in cve_by_id]
-        return cves, prefix_by_cve
+    def fetch_vp(a) -> tuple[list[_PlainCVE], dict[str, list[str]]]:
+        pair = ((a.vendor or "").lower(), (a.product or "").lower())
+        prefixes_by_cve = vp_to_info.get(pair, {})
+        cves = [cve_by_id[cid] for cid in prefixes_by_cve if cid in cve_by_id]
+        return cves, prefixes_by_cve
 
     return _match_asset_with_fetcher(asset, fetch_prefix, fetch_vp)
 
@@ -623,7 +763,7 @@ def scan_all_assets(db: Session, on_progress=None) -> dict[str, int]:
         if asset.cpe_string:
             all_prefixes.add(cpe_prefix_from_full(asset.cpe_string) or asset.cpe_string)
         else:
-            vp_pairs.add((asset.vendor.lower(), asset.product.lower()))
+            vp_pairs.add(((asset.vendor or "").lower(), (asset.product or "").lower()))
         for sec in (asset.secondary_cpes or []):
             if sec.get("cpe_string"):
                 all_prefixes.add(cpe_prefix_from_full(sec["cpe_string"]) or sec["cpe_string"])
@@ -636,19 +776,21 @@ def scan_all_assets(db: Session, on_progress=None) -> dict[str, int]:
         ).fetchall():
             prefix_to_cve_ids.setdefault(row[0], set()).add(row[1])
 
-    vp_to_info: dict[tuple[str, str], dict[str, str]] = {}
+    vp_to_info: dict[tuple[str, str], dict[str, list[str]]] = {}
     if vp_pairs:
         vp_list = list(vp_pairs)
         for row in db.execute(
             text(
-                "SELECT cve_id, cpe_prefix, vendor, product FROM cve_affected_products "
-                "WHERE (vendor, product) IN "
-                "(SELECT * FROM unnest(:vendors::text[], :products::text[]))"
+                "SELECT cve_id, cpe_prefix, LOWER(vendor), LOWER(product) FROM cve_affected_products "
+                "WHERE (LOWER(vendor), LOWER(product)) IN "
+                "(SELECT * FROM unnest(CAST(:vendors AS text[]), CAST(:products AS text[])))"
             ),
             {"vendors": [v for v, _ in vp_list], "products": [p for _, p in vp_list]},
         ).fetchall():
             pair = (row[2], row[3])
-            vp_to_info.setdefault(pair, {})[row[0]] = row[1]
+            prefixes = vp_to_info.setdefault(pair, {}).setdefault(row[0], [])
+            if row[1] not in prefixes:
+                prefixes.append(row[1])
 
     all_cve_ids: set[str] = set()
     for ids in prefix_to_cve_ids.values():

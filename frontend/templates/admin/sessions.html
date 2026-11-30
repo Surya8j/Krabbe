@@ -2,8 +2,12 @@
 {% block title %}Sessions &middot; Admin{% endblock %}
 {% block content %}
 
-<div class="page-header"><div class="page-header-title">Active Sessions</div></div>
-<p class="text-muted small">All currently active user sessions. Revoking a session forces that user to log in again immediately.</p>
+<div class="page-header">
+  <div>
+    <div class="page-header-title">Active Sessions</div>
+    <div class="page-header-sub">All currently active user sessions. Revoking a session forces that user to sign in again immediately.</div>
+  </div>
+</div>
 
 <div class="card"><div class="card-body p-0">
   <table class="table table-sm table-hover mb-0" id="sessions-table">
@@ -42,15 +46,17 @@ async function load() {
     tbody.appendChild(tr);
     return;
   }
+  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   rows.forEach(r => {
     const tr = document.createElement("tr");
     const ua = (r.user_agent || "—").substring(0, 80);
     tr.appendChild(_td(r.username, "fw-semibold"));
-    tr.appendChild(_td(r.ip_address || "—", "small"));
-    tr.appendChild(_td(ua, "small text-muted", r.user_agent || ""));
-    tr.appendChild(_td(new Date(r.created_at).toLocaleString(), "small"));
-    tr.appendChild(_td(new Date(r.last_seen_at).toLocaleString(), "small"));
+    tr.appendChild(_td(r.ip_address || "—", "font-monospace text-xs"));
+    tr.appendChild(_td(ua, "text-xs text-muted", r.user_agent || ""));
+    tr.appendChild(_td(r.created_at ? _toUtc(r.created_at).toLocaleString() : "—", "text-xs text-muted"));
+    tr.appendChild(_td(r.last_seen_at ? _toUtc(r.last_seen_at).toLocaleString() : "—", "text-xs text-muted"));
     const actionTd = document.createElement("td");
+    actionTd.className = "text-end";
     const btn = document.createElement("button");
     btn.className = "btn btn-sm btn-outline-danger revoke-btn";
     btn.dataset.id = Number(r.id);

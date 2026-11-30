@@ -1,8 +1,11 @@
 // Dashboard data loading. Scan Now lives in app.js (navbar, global).
 
 let _cvePublishChart = null;
+let _cvePublishData = null;
+let _jobHealthPollTimer = null;
 const _kpiPrev = {};
-const HEATMAP_YEARS_BACK = 1;
+const HEATMAP_YEARS_BACK = 2;
+const MIN_TOOL_YEAR = 2026;
 
 function _setKpi(id, val) {
   const el = document.getElementById(id);
@@ -24,16 +27,6 @@ async function loadOverview() {
   const d = await res.json();
 
   _setKpi("kpi-assets", d.total_assets);
-  _setKpi("kpi-vuln-new", d.new_this_window);
-
-  // Label the New tile with the configured window so it reads honestly
-  // ("New (7d)" vs "New (24h)") without a follow-up question. Days when
-  // >= 24h, hours otherwise.
-  const lbl = document.getElementById("kpi-vuln-new-label");
-  if (lbl && d.new_window_hours != null) {
-    const h = d.new_window_hours;
-    lbl.textContent = h >= 24 ? "New (" + Math.round(h / 24) + "d)" : "New (" + h + "h)";
-  }
 
   document.getElementById("last-sync-text").textContent =
     d.last_sync
@@ -62,11 +55,6 @@ async function loadVulnStats() {
   _setKpi("kpi-vuln-kev",      d.kev);
 }
 
-// Intel chip is sourced from the watchlist-summary endpoint (same data
-// that powers the Watchlist hits card below) — operator only cares about
-// what their watchlist matches, not the full intel cache. The card render
-// already calls /api/dashboard/watchlist-summary, so loadIntelStats
-// reuses that fetch via _populateIntelChip below.
 function _populateIntelChip(d) {
   _setKpi("kpi-intel-total",    d.total || 0);
   _setKpi("kpi-intel-critical", d.critical || 0);
@@ -74,6 +62,13 @@ function _populateIntelChip(d) {
   _setKpi("kpi-intel-medium",   d.medium || 0);
   _setKpi("kpi-intel-low",      d.low || 0);
   _setKpi("kpi-intel-kev",      d.kev || 0);
+}
+
+async function loadIntelStats() {
+  const res = await api("/api/news/stats");
+  if (!res.ok) return;
+  const d = await res.json();
+  _populateIntelChip(d);
 }
 
 async function loadGHSAStats() {
@@ -104,23 +99,25 @@ async function _rerunJob(jobName, btn) {
   // can retry. Server enforces admin gating (A3) — UI also hides for
   // analysts but never trust the client.
   btn.disabled = true;
+  const isIconBtn = btn.classList.contains("job-rerun-btn");
   const orig = btn.textContent;
-  btn.textContent = "Queuing…";
+  if (!isIconBtn) btn.textContent = "Queuing…";
   try {
     const res = await window.api("/api/jobs/run/" + encodeURIComponent(jobName), { method: "POST" });
     if (res.ok) {
       window.toast(jobName + " queued — check Jobs page for status", "success");
-      // Refresh overview after a beat — the banner should clear once the
-      // queued run succeeds.
-      setTimeout(() => loadOverview(), 1500);
+      setTimeout(() => { loadOverview(); loadJobHealth(); }, 1200);
+      if (isIconBtn) setTimeout(() => { btn.disabled = false; }, 2500);
     } else {
       const d = await res.json().catch(() => ({}));
       window.toast(d.detail || ("Failed to queue " + jobName), "danger");
-      btn.disabled = false; btn.textContent = orig;
+      btn.disabled = false;
+      if (!isIconBtn) btn.textContent = orig;
     }
   } catch (e) {
     window.toast("Network error queuing " + jobName, "danger");
-    btn.disabled = false; btn.textContent = orig;
+    btn.disabled = false;
+    if (!isIconBtn) btn.textContent = orig;
   }
 }
 
@@ -210,7 +207,7 @@ async function loadTrend() {
   const ms7 = 7 * 86400000;
   let last7 = 0, prev7 = 0;
   for (const p of points) {
-    const age = now - new Date(p.date).getTime();
+    const age = now - window.parseUtc(p.date).getTime();
     if (age <= ms7)       last7 += p.count;
     else if (age <= 2 * ms7) prev7 += p.count;
   }
@@ -248,19 +245,126 @@ function _tier(n, max) {
   return 4;
 }
 
+function _feedTier(n, max) {
+  if (!n || n <= 0) return 0;
+  if (max <= 1) return 1;
+  const r = n / max;
+  if (r <= 0.33) return 1;
+  if (r <= 0.66) return 2;
+  return 3;
+}
+
+function _getHeatmapTipEl() {
+  let el = document.getElementById("heatmap-floating-tip");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "heatmap-floating-tip";
+    el.className = "heatmap-floating-tip";
+    document.body.appendChild(el);
+  }
+  return el;
+}
+
+function _wireHeatmapHover(wrap) {
+  if (wrap.dataset.hoverWired) return;
+  wrap.dataset.hoverWired = "1";
+  const show = (target) => {
+    const cell = target && target.closest ? target.closest(".heatmap-cell[data-tip]") : null;
+    const tipEl = _getHeatmapTipEl();
+    if (!cell) {
+      tipEl.classList.remove("visible");
+      return;
+    }
+    tipEl.textContent = cell.dataset.tip;
+    tipEl.classList.add("visible");
+    const rect = cell.getBoundingClientRect();
+    const tipRect = tipEl.getBoundingClientRect();
+    let left = rect.left + rect.width / 2 - tipRect.width / 2;
+    left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+    let top = rect.top - tipRect.height - 7;
+    if (top < 8) top = rect.bottom + 7;
+    tipEl.style.left = Math.round(left) + "px";
+    tipEl.style.top = Math.round(top) + "px";
+  };
+  const hide = () => {
+    const el = document.getElementById("heatmap-floating-tip");
+    if (el) el.classList.remove("visible");
+  };
+  wrap.addEventListener("mouseover", (e) => show(e.target));
+  wrap.addEventListener("mouseout", (e) => {
+    if (!e.relatedTarget || !wrap.contains(e.relatedTarget)) hide();
+    else if (!e.relatedTarget.closest(".heatmap-cell[data-tip]")) hide();
+  });
+  wrap.addEventListener("focusin", (e) => show(e.target));
+  wrap.addEventListener("focusout", hide);
+  window.addEventListener("scroll", hide, { passive: true });
+}
+
 async function loadHeatmap(year) {
   const wrap = document.getElementById("heatmap-timeline");
   if (!wrap) return;
+  _wireHeatmapHover(wrap);
+  const existingTip = document.getElementById("heatmap-floating-tip");
+  if (existingTip) existingTip.classList.remove("visible");
 
   const res = await api("/api/dashboard/timeline?year=" + year);
   if (!res.ok) return;
   const points = await res.json();
   const byDate = {};
   let maxCount = 0;
+  let maxFeedCount = 0;
+  let totalDetections = 0;
+  let totalIntel = 0;
+  let totalGhsa = 0;
+  let activeDays = 0;
   for (const p of points) {
     const key = (p.date || "").slice(0, 10);
     byDate[key] = p;
-    if (p.count > maxCount) maxCount = p.count;
+    const assetN = p.count || 0;
+    const intelN = p.intel_count || 0;
+    const ghsaN = p.ghsa_count || 0;
+    const feedN = intelN + ghsaN;
+    if (assetN > maxCount) maxCount = assetN;
+    if (feedN > maxFeedCount) maxFeedCount = feedN;
+    totalDetections += assetN;
+    totalIntel += intelN;
+    totalGhsa += ghsaN;
+    if (assetN > 0 || feedN > 0) {
+      activeDays += 1;
+    }
+  }
+
+  const summaryEl = document.getElementById("heatmap-year-summary");
+  if (summaryEl) {
+    summaryEl.replaceChildren();
+    if (totalDetections === 0 && totalIntel === 0 && totalGhsa === 0) {
+      summaryEl.className = "text-muted text-xs fw-normal";
+      summaryEl.textContent = "No findings in " + year;
+    } else {
+      summaryEl.className = "d-inline-flex align-items-center gap-2 flex-wrap text-xs fw-normal";
+      const makeChip = (dotColor, value, label, href) => {
+        const el = document.createElement(href ? "a" : "span");
+        el.className = "heatmap-stat-chip text-decoration-none";
+        if (href) el.href = href;
+        const dot = document.createElement("span");
+        dot.className = "heatmap-stat-dot";
+        dot.style.background = dotColor;
+        const strong = document.createElement("strong");
+        strong.style.color = "var(--text-primary)";
+        strong.textContent = value.toLocaleString();
+        el.appendChild(dot);
+        el.appendChild(strong);
+        el.appendChild(document.createTextNode(" " + label));
+        return el;
+      };
+      summaryEl.appendChild(makeChip("var(--sev-medium)", totalDetections, totalDetections === 1 ? "Asset" : "Assets", "/matches"));
+      summaryEl.appendChild(makeChip("var(--text-secondary)", totalIntel, "Intel", "/news"));
+      summaryEl.appendChild(makeChip("#3b82f6", totalGhsa, "GitHub", "/github"));
+      const daysSpan = document.createElement("span");
+      daysSpan.className = "text-muted";
+      daysSpan.textContent = "· " + activeDays + " active day" + (activeDays === 1 ? "" : "s");
+      summaryEl.appendChild(daysSpan);
+    }
   }
 
   wrap.replaceChildren();
@@ -321,15 +425,48 @@ async function loadHeatmap(year) {
         } else {
           const key = _isoDate(dayDate);
           const p = byDate[key];
-          const n = p ? p.count : 0;
-          const t = _tier(n, maxCount);
-          if (t > 0) cell.classList.add("tier-" + t);
+          const n = p ? (p.count || 0) : 0;
+          const intelN = p ? (p.intel_count || 0) : 0;
+          const ghsaN = p ? (p.ghsa_count || 0) : 0;
+          const feedN = intelN + ghsaN;
+          if (n > 0) {
+            const t = _tier(n, maxCount);
+            if (t > 0) cell.classList.add("tier-" + t);
+          } else if (feedN > 0) {
+            const ft = _feedTier(feedN, maxFeedCount);
+            if (ft > 0) cell.classList.add("feed-tier-" + ft);
+          }
+          if (p && p.by_severity && p.by_severity.CRITICAL > 0) {
+            cell.classList.add("has-critical");
+          }
           const sevStr = p && p.by_severity
             ? Object.entries(p.by_severity).filter(([, v]) => v > 0)
                 .sort((a, b) => b[1] - a[1])
                 .map(([k, v]) => k + ": " + v).join(", ")
             : "";
-          cell.title = key + " - " + n + (sevStr ? "  (" + sevStr + ")" : "");
+          const hasAny = n > 0 || intelN > 0 || ghsaN > 0;
+          const tip = hasAny
+            ? key + " - " + n.toLocaleString() + (sevStr ? " (" + sevStr + ")" : "")
+              + " · Intel: " + intelN.toLocaleString()
+              + " · GitHub: " + ghsaN.toLocaleString()
+            : key + " - 0";
+          cell.dataset.tip = tip;
+          if (n > 0) {
+            cell.classList.add("clickable");
+            cell.tabIndex = 0;
+            cell.setAttribute("role", "link");
+            cell.setAttribute("aria-label", tip);
+            const openDay = () => {
+              location.href = "/matches?detected_date=" + encodeURIComponent(key) + "&status=";
+            };
+            cell.addEventListener("click", openDay);
+            cell.addEventListener("keydown", (ev) => {
+              if (ev.key === "Enter" || ev.key === " ") {
+                ev.preventDefault();
+                openDay();
+              }
+            });
+          }
         }
         monthGrid.appendChild(cell);
       }
@@ -347,8 +484,9 @@ function _initYearSelector() {
   const sel = document.getElementById("timeline-year");
   if (!sel) return null;
   const thisYear = new Date().getFullYear();
+  const minYear = Math.max(MIN_TOOL_YEAR, thisYear - HEATMAP_YEARS_BACK);
   sel.replaceChildren();
-  for (let y = thisYear; y >= thisYear - HEATMAP_YEARS_BACK; y--) {
+  for (let y = thisYear; y >= minYear; y--) {
     const opt = document.createElement("option");
     opt.value = String(y);
     opt.textContent = String(y);
@@ -358,16 +496,13 @@ function _initYearSelector() {
   return thisYear;
 }
 
-async function loadCVEPublishTimeline() {
-  const res = await api("/api/dashboard/cve-publish-timeline");
-  if (!res.ok) return;
-  const data = await res.json();
-  if (!data.length) return;
+function _renderCVEPublishChart(data) {
+  if (!data || !data.length) return;
 
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
   const cs = getComputedStyle(document.documentElement);
-  const gridColor = isDark ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.06)";
-  const tickColor = isDark ? "#636366" : "#8e8e93";
+  const gridColor = isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)";
+  const tickColor = isDark ? "#98989d" : "#6e6e73";
 
   const sevColors = {
     CRITICAL: cs.getPropertyValue("--sev-critical").trim(),
@@ -396,9 +531,6 @@ async function loadCVEPublishTimeline() {
       borderSkipped: false,
     }));
 
-  // Let Chart.js handle responsive sizing — no more manual width math or
-  // horizontal scroll. The wrapper height grows with peak value so charts
-  // for sparse periods don't render as a single thick bar.
   const maxStackedVal = Math.max(
     ...months.map(m => datasets.reduce((sum, ds) => sum + (ds.data[months.indexOf(m)] || 0), 0)),
     1,
@@ -406,12 +538,12 @@ async function loadCVEPublishTimeline() {
   const chartH = Math.min(220, Math.max(120, Math.round(Math.sqrt(maxStackedVal) * 10 + 80)));
   const wrap = document.getElementById("cve-publish-wrap");
   if (wrap) {
-    wrap.style.width  = "";  // let CSS handle it
+    wrap.style.width  = "";
     wrap.style.height = chartH + "px";
   }
 
   const ctx = document.getElementById("chart-cve-publish")?.getContext("2d");
-  if (!ctx) return;
+  if (!ctx || typeof Chart === "undefined") return;
   if (_cvePublishChart) _cvePublishChart.destroy();
   _cvePublishChart = new Chart(ctx, {
     type: "bar",
@@ -419,6 +551,7 @@ async function loadCVEPublishTimeline() {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: { duration: 220 },
       interaction: { mode: "index", intersect: false },
       plugins: {
         legend: {
@@ -444,14 +577,20 @@ async function loadCVEPublishTimeline() {
   });
 }
 
+async function loadCVEPublishTimeline() {
+  const res = await api("/api/dashboard/cve-publish-timeline");
+  if (!res.ok) return;
+  const data = await res.json();
+  _cvePublishData = data;
+  _renderCVEPublishChart(data);
+}
+
 async function loadWatchlistHits() {
   const res = await api("/api/dashboard/watchlist-summary");
   if (!res.ok) return;
   const d = await res.json();
-  _populateIntelChip(d);
 
   const body = document.getElementById("wl-hits-body");
-  const placeholder = document.getElementById("wl-hits-placeholder");
   if (!body) return;
 
   if (!d.keywords.length) {
@@ -471,7 +610,7 @@ async function loadWatchlistHits() {
     });
     return;
   }
-  if (placeholder) placeholder.remove();
+  body.replaceChildren();
 
   const statsDiv = document.createElement("div");
   statsDiv.className = "d-flex gap-3 px-3 py-2 border-bottom";
@@ -493,15 +632,17 @@ async function loadWatchlistHits() {
     item.addEventListener("mouseover", () => { item.style.background = "var(--accent-muted)"; });
     item.addEventListener("mouseout",  () => { item.style.background = ""; });
 
-    const desc = cve.description
+    const rawDesc = cve.description
       ? (cve.description.length > 72 ? cve.description.slice(0, 72) + "…" : cve.description)
       : "";
+    const desc = window.escapeHtml(rawDesc);
+    const safeCveId = window.escapeHtml(cve.cve_id || "");
     const kevBadge = cve.is_kev ? '<span class="badge kev-badge ms-1">KEV</span>' : "";
     const newStrip = window.newStripHtml(isNew ? "new" : null);
     item.innerHTML =
       newStrip +
       `<div style="min-width:0">` +
-        `<div class="d-flex align-items-center gap-1">${kevBadge}<span style="font-size:var(--text-sm);font-weight:600">${cve.cve_id}</span></div>` +
+        `<div class="d-flex align-items-center gap-1">${kevBadge}<span style="font-size:var(--text-sm);font-weight:600">${safeCveId}</span></div>` +
         `<div class="text-muted" style="font-size:var(--text-xs);line-height:1.3;margin-top:1px">${desc}</div>` +
       `</div>` +
       `<div class="flex-shrink-0 ms-2 mt-1">${severityBadge(cve.severity)}</div>`;
@@ -581,8 +722,9 @@ async function loadTopCVEs() {
     const epss = r.epss_score != null
       ? '<span class="text-muted">' + (r.epss_score * 100).toFixed(2) + '%</span>'
       : '<span class="text-muted">—</span>';
+    const safeId = window.escapeHtml(r.cve_id || "");
     tr.innerHTML =
-      '<td><a href="#" data-cve="' + r.cve_id + '">' + r.cve_id + '</a></td>'
+      '<td><a href="#" data-cve="' + safeId + '">' + safeId + '</a></td>'
       + '<td>' + severityBadge(r.severity) + '</td>'
       + '<td>' + (r.is_kev ? '<span class="badge kev-badge">KEV</span>' : "") + '</td>'
       + '<td class="text-end">' + epss + '</td>'
@@ -671,27 +813,36 @@ async function loadJobHealth() {
   if (!rows.length) {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 4;
+    td.colSpan = 5;
     td.className = "text-muted text-center py-3 text-sm";
     td.textContent = "No jobs tracked.";
     tr.appendChild(td);
     tbody.appendChild(tr);
     return;
   }
+  const admin = _isAdmin();
+  let anyRunning = false;
   for (const r of rows) {
     const tr = document.createElement("tr");
+    const isRunning = r.status === "running";
+    if (isRunning) anyRunning = true;
 
     const nameTd = document.createElement("td");
     nameTd.className = "font-monospace text-sm";
     nameTd.textContent = r.job_name;
-    if (r.error) nameTd.title = r.error;
+    if (r.error) nameTd.setAttribute("data-tooltip", r.error);
     tr.appendChild(nameTd);
 
     const statusTd = document.createElement("td");
     if (r.status) {
       const badge = document.createElement("span");
       badge.className = "badge " + _jobStatusBadgeClass(r.status);
-      badge.textContent = r.status;
+      if (isRunning) {
+        const dot = document.createElement("span");
+        dot.className = "job-pulse-dot";
+        badge.appendChild(dot);
+      }
+      badge.appendChild(document.createTextNode(r.status));
       statusTd.appendChild(badge);
     } else {
       const dash = document.createElement("span");
@@ -717,12 +868,39 @@ async function loadJobHealth() {
     }
     tr.appendChild(whenTd);
 
+    const actionTd = document.createElement("td");
+    actionTd.className = "text-end";
+    if (admin && _RERUNNABLE_JOBS.has(r.job_name)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "job-rerun-btn";
+      btn.disabled = isRunning;
+      btn.textContent = "↻";
+      const tip = isRunning ? r.job_name + " is currently running" : "Run " + r.job_name + " now";
+      btn.setAttribute("data-tooltip", tip);
+      btn.setAttribute("data-tooltip-placement", "left");
+      btn.setAttribute("aria-label", tip);
+      btn.addEventListener("click", () => _rerunJob(r.job_name, btn));
+      actionTd.appendChild(btn);
+    }
+    tr.appendChild(actionTd);
+
     tbody.appendChild(tr);
+  }
+
+  if (anyRunning && !_jobHealthPollTimer) {
+    _jobHealthPollTimer = setInterval(() => {
+      if (!document.hidden) loadJobHealth();
+    }, 5000);
+  } else if (!anyRunning && _jobHealthPollTimer) {
+    clearInterval(_jobHealthPollTimer);
+    _jobHealthPollTimer = null;
   }
 }
 
 function _jobStatusBadgeClass(status) {
   if (status === "success") return "bg-success";
+  if (status === "partial") return "bg-warning text-dark";
   if (status === "failed")  return "bg-danger";
   if (status === "running") return "bg-info";
   return "bg-secondary";
@@ -733,6 +911,7 @@ document.addEventListener("DOMContentLoaded", () => {
   Promise.all([
     loadOverview(),
     loadVulnStats(),
+    loadIntelStats(),
     loadGHSAStats(),
     loadTrend(),
     loadHeatmap(initialYear),
@@ -746,13 +925,20 @@ document.addEventListener("DOMContentLoaded", () => {
   const yearEl = document.getElementById("timeline-year");
   if (yearEl) yearEl.addEventListener("change", () => loadHeatmap(parseInt(yearEl.value)));
 
+  // Live re-theme Chart.js whenever Dark / Light mode is toggled
+  new MutationObserver(() => {
+    if (_cvePublishData) _renderCVEPublishChart(_cvePublishData);
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
   window._onScanComplete = function() {
     loadOverview();
     loadVulnStats();
+    loadIntelStats();
     loadGHSAStats();
     loadTopCVEs();
     loadTrend();
     loadHeatmap(parseInt(document.getElementById("timeline-year").value));
+    loadCVEPublishTimeline();
     loadWatchlistHits();
     loadJobHealth();
     loadNewKEVHits();

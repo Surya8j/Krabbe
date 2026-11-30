@@ -34,14 +34,16 @@ def _resolve_user(token: Optional[str], db: Session) -> Optional[User]:
 
 
 def _ctx(request: Request, user: User | None = None, **extra) -> dict:
+    logo = (config.get("app.logo", "") or "").strip() or "/static/favicon.svg"
+    if logo.startswith("/static/") and "?" not in logo:
+        logo = f"{logo}?v={templates.env.globals['sv']}"
     return {
         "request": request,
         "user": user,
         "app_name": config.get("app.name", "CVE Threat Hunter"),
-        "support_email": config.get("app.support_email", ""),
-        "footer_text": config.get("app.footer_text", ""),
-        "severity_colors": config.get("display.severity_colors", {}),
-        "new_match_window_hours": int(config.get("ui.new_match_window_hours", 168)),
+        "app_logo": logo,
+        "footer_text": config.get("app.footer_text", "") or "",
+        "support_email": config.get("app.support_email", "") or "",
         **extra,
     }
 
@@ -142,7 +144,8 @@ def github_page(request: Request, db: Session = Depends(get_db)) -> Response:
     user, redir = _require_user(request, db)
     if redir:
         return redir
-    return templates.TemplateResponse("github.html", _ctx(request, user))
+    return templates.TemplateResponse("github.html", _ctx(request, user,
+        gh_window_days=30))
 
 
 @router.get("/news", response_class=HTMLResponse)

@@ -47,18 +47,27 @@ def authenticate_token(token: Optional[str], db: Session, *, touch_last_seen: bo
         return None
 
     jti = payload.get("jti")
-    if jti:
-        from app.models.session import UserSession
-        sess = db.query(UserSession).filter(UserSession.jti == jti).one_or_none()
-        if sess is None or sess.revoked_at is not None:
-            return None
-        if touch_last_seen and (utc_naive_now() - sess.last_seen_at).total_seconds() > 300:
-            sess.last_seen_at = utc_naive_now()
-            db.commit()
+    if not jti:
+        return None
+    from app.models.session import UserSession
+    sess = db.query(UserSession).filter(UserSession.jti == jti).one_or_none()
+    if sess is None or sess.revoked_at is not None:
+        return None
+    if touch_last_seen and (utc_naive_now() - sess.last_seen_at).total_seconds() > 300:
+        sess.last_seen_at = utc_naive_now()
+        db.commit()
     return user
 
 
+_PASSWORD_CHANGE_ALLOWED_SUFFIXES = (
+    "/api/auth/change-password",
+    "/api/auth/logout",
+    "/api/auth/me",
+)
+
+
 def current_user(
+    request: Request,
     cve_session: Optional[str] = Cookie(default=None, alias=COOKIE_NAME),
     authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
@@ -76,6 +85,11 @@ def current_user(
     user = authenticate_token(token, db, touch_last_seen=True)
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid or expired session")
+    if user.must_change_password and not request.url.path.endswith(_PASSWORD_CHANGE_ALLOWED_SUFFIXES):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Password change required before accessing this resource",
+        )
     return user
 
 
@@ -91,9 +105,46 @@ def current_superadmin(user: User = Depends(current_user)) -> User:
     return user
 
 
+import ipaddress
+
+_TRUSTED_PROXY_NETS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.65.0/24"),
+)
+
+
+def is_trusted_proxy_ip(ip_str: str | None) -> bool:
+    if not ip_str:
+        return False
+    if ip_str == "testclient":
+        return True
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        return any(addr in net for net in _TRUSTED_PROXY_NETS)
+    except ValueError:
+        return False
+
+
+def resolve_client_ip(request: Request) -> str | None:
+    """Return the effective client IP, honouring X-Real-IP / X-Forwarded-For
+    ONLY when the direct TCP peer is a trusted local/Docker reverse proxy.
+    """
+    peer_ip = (request.client.host if request.client else "") or ""
+    if is_trusted_proxy_ip(peer_ip):
+        xri = (request.headers.get("x-real-ip") or "").strip()
+        if xri:
+            return xri
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+    return peer_ip or None
+
+
 def request_context(request: Request) -> dict:
     return {
-        "ip": request.client.host if request.client else None,
+        "ip": resolve_client_ip(request),
         "user_agent": (request.headers.get("user-agent") or "")[:500],
     }
 

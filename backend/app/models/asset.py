@@ -39,6 +39,9 @@ class Asset(Base):
     notes: Mapped[Optional[str]] = mapped_column(Text)
     tags: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     secondary_cpes: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    nvd_bootstrapped_at: Mapped[Optional[datetime]] = mapped_column(
+        TIMESTAMP(timezone=False), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=False), server_default=func.now(), nullable=False
     )

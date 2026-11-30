@@ -13,7 +13,6 @@ import sys
 from datetime import datetime, timezone
 
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
-from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -24,65 +23,39 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import ScheduleConfig
 
+# Disable Loguru variable inspection (diagnose=False) so job failure tracebacks
+# never dump sensitive locals (GitHub/NVD/Groq API tokens) into container logs.
+logger.remove()
+logger.add(sys.stderr, level=settings.log_level.upper(), diagnose=False, backtrace=True)
+
 
 # Map schedule_config.job_name → textual reference for APScheduler.
 JOB_REFS = {
     "cve_fetch":         "app.jobs.cve_fetch:cve_fetch",
     "cpe_refresh":       "app.jobs.cpe_refresh:cpe_refresh",
     "kev_refresh":       "app.jobs.kev_refresh:kev_refresh",
+    "epss_refresh":      "app.jobs.epss_refresh:epss_refresh",
     "match_scan":        "app.jobs.match_scan:match_scan",
     "retention_cleanup": "app.jobs.retention_cleanup:retention_cleanup",
     "ghsa_fetch":        "app.jobs.ghsa_fetch:ghsa_fetch",
+    "watchlist_fetch":   "app.jobs.watchlist_fetch:watchlist_fetch",
 }
 
 
 # Module-level so reconcile_tick can find it without taking arguments
-# (APScheduler-stored jobs can't carry closures). Only used by main()'s own
-# SIGTERM/SIGINT handler — reconcile_tick deliberately does NOT use this (see
-# _reconcile_scheduler below for why).
+# (APScheduler-stored jobs can't carry closures).
 _scheduler: BlockingScheduler | None = None
 
 # Tracks the last schedule config we applied per job — only replace when it changes.
 _applied: dict[str, tuple] = {}
 
-# A second, independent scheduler handle used only by reconcile_tick(), bound
-# to the same jobstore table as the real one `main()` runs.
-#
-# Why not just use `_scheduler` above? The worker is launched as
-# `python -m app.worker`, so Python runs this file as the module __main__ —
-# that's the namespace main() populates `_scheduler` in. But this function is
-# registered with APScheduler via the *textual* reference
-# "app.worker:reconcile_tick" (required so the job survives pickling into the
-# SQLAlchemy jobstore across restarts). Resolving that string triggers a
-# *separate* `import app.worker`, which Python treats as a distinct module
-# object from __main__ with its own fresh globals — so `_scheduler` as seen
-# from in here is permanently None, even though main()'s copy is alive and
-# well. (`_applied` above doesn't have this problem: it's only ever read/
-# written from this same re-imported copy, so it stays self-consistent.)
-#
-# Rather than depend on the live scheduler object from a namespace this
-# function can never actually see, reconcile_tick manages jobs through its
-# own scheduler bound to the shared jobstore table — the identical pattern
-# jobs/queue.py already uses for one-off "Scan Now" enqueues. Started
-# paused=True, so it only ever provides CRUD access to the jobstore (add_job/
-# get_job/get_jobs/remove_job) and never itself executes anything; the real
-# scheduler in __main__ picks up jobs added here on its own next wakeup,
-# since both point at the same underlying table. Created lazily, once, and
-# reused for the life of the process — not torn down every tick.
-_reconcile_scheduler: BackgroundScheduler | None = None
-
-
-def _get_reconcile_scheduler() -> BackgroundScheduler:
-    global _reconcile_scheduler
-    if _reconcile_scheduler is None:
-        jobstore = SQLAlchemyJobStore(url=settings.database_url, tablename="apscheduler_jobs")
-        _reconcile_scheduler = BackgroundScheduler(jobstores={"default": jobstore})
-        _reconcile_scheduler.start(paused=True)
-    return _reconcile_scheduler
-
 
 def _build_trigger(row: ScheduleConfig):
-    tz = pytz.timezone(row.timezone)
+    try:
+        tz = pytz.timezone(row.timezone)
+    except Exception as e:
+        logger.error(f"worker: invalid timezone {row.timezone!r} on job {row.job_name!r} ({e}); falling back to UTC")
+        tz = pytz.UTC
     if row.schedule_type == "daily" and row.daily_time:
         return CronTrigger(
             hour=row.daily_time.hour,
@@ -100,13 +73,9 @@ def _schedule_key(row: ScheduleConfig) -> tuple:
 
 
 def reconcile_tick() -> None:
-    """Read schedule_config and align APScheduler jobs to match.
-
-    Uses `_get_reconcile_scheduler()`, not the `_scheduler` global — see the
-    comment on `_reconcile_scheduler` above for why the latter never works
-    from inside this function.
-    """
-    sched = _get_reconcile_scheduler()
+    """Read schedule_config and align APScheduler jobs to match."""
+    if _scheduler is None:
+        return
 
     db = SessionLocal()
     try:
@@ -124,12 +93,12 @@ def reconcile_tick() -> None:
             continue
 
         key = _schedule_key(row)
-        existing = sched.get_job(name)
+        existing = _scheduler.get_job(name)
         if existing is not None and _applied.get(name) == key:
             desired_ids.add(name)
             continue  # schedule unchanged — do not replace (would reset interval next-fire)
 
-        sched.add_job(
+        _scheduler.add_job(
             ref,
             trigger=trigger,
             id=name, name=name,
@@ -140,9 +109,9 @@ def reconcile_tick() -> None:
         logger.info(f"Scheduled job '{name}' ({row.schedule_type})")
         desired_ids.add(name)
 
-    for job in list(sched.get_jobs()):
+    for job in list(_scheduler.get_jobs()):
         if job.id in JOB_REFS and job.id not in desired_ids:
-            sched.remove_job(job.id)
+            _scheduler.remove_job(job.id)
             _applied.pop(job.id, None)
             logger.info(f"Removed disabled job: {job.id}")
 
@@ -204,14 +173,14 @@ def cleanup_stale_running() -> None:
     try:
         cutoff = (datetime.now(timezone.utc).replace(tzinfo=None)
                   - timedelta(minutes=threshold))
-        # started_at is the only timestamp we have on JobRun today. If a job
-        # provides progress messages, those bump nothing — so this is a
-        # coarse "older than N minutes and still running" guard.
+        # Use COALESCE(updated_at, started_at) so actively-progressing long
+        # jobs (initial NVD backfills, full CPE refreshes) that emit progress
+        # heartbeats via update_progress() are never killed prematurely.
         result = db.execute(
             text(
                 "UPDATE job_runs SET status='failed', completed_at=:now, "
                 "error_message=:msg "
-                "WHERE status='running' AND started_at < :cutoff"
+                "WHERE status='running' AND COALESCE(updated_at, started_at) < :cutoff"
             ),
             {
                 "now": datetime.now(timezone.utc).replace(tzinfo=None),
@@ -240,11 +209,15 @@ def _assert_schema_at_head() -> None:
     snapshot, fail loudly here instead of producing column-not-found errors
     mid-job after schedules have already fired.
     """
+    from pathlib import Path
     from alembic.config import Config
     from alembic.script import ScriptDirectory
     from sqlalchemy import text as _text
 
-    cfg = Config("/app/alembic.ini")
+    ini_path = Path(__file__).resolve().parents[1] / "alembic.ini"
+    cfg = Config(str(ini_path if ini_path.exists() else "/app/alembic.ini"))
+    if ini_path.exists():
+        cfg.set_main_option("script_location", str(ini_path.parent / "alembic"))
     expected = set(ScriptDirectory.from_config(cfg).get_heads())
 
     db = SessionLocal()
@@ -335,4 +308,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Import `app.worker` explicitly so `main()` populates `sys.modules["app.worker"]._scheduler`
+    # rather than a separate `__main__._scheduler` copy when launched via `python -m app.worker`.
+    from app.worker import main as _worker_main
+    sys.exit(_worker_main())

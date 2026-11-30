@@ -30,8 +30,6 @@ class Overview(BaseModel):
     wip: int
     mitigated: int
     kev_open: int
-    new_this_window: int
-    new_window_hours: int
     by_severity: dict[str, int]
     last_sync: Optional[str]
     last_sync_count: Optional[int]
@@ -49,28 +47,49 @@ def overview(
     # Count distinct CVE IDs per status — matches vulnerabilities page grouping
     status_counts = dict(
         db.query(AssetCVEMatch.status, func.count(AssetCVEMatch.cve_id.distinct()))
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+        .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+        )
         .group_by(AssetCVEMatch.status).all()
     )
 
     by_sev = dict(
         db.query(CVECache.severity, func.count(AssetCVEMatch.cve_id.distinct()))
         .join(AssetCVEMatch, AssetCVEMatch.cve_id == CVECache.cve_id)
-        .filter(AssetCVEMatch.status.in_(("open", "wip")))
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+        .filter(
+            AssetCVEMatch.status.in_(("open", "wip")),
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+        )
         .group_by(CVECache.severity).all()
     )
 
     last_run = (
         db.query(JobRun)
-        .filter(JobRun.job_name.in_(("cve_fetch", "manual_scan")),
-                JobRun.status == "success")
+        .filter(JobRun.job_name.in_(("cve_fetch", "manual_scan", "match_scan")),
+                JobRun.status.in_(("success", "partial")))
         .order_by(JobRun.completed_at.desc()).first()
     )
 
-    # Stale if never synced or last success was >24h ago
+    # Stale if never synced or last success/partial was >24h ago
     if last_run and last_run.completed_at:
         sync_stale = (datetime.now(timezone.utc).replace(tzinfo=None) - last_run.completed_at).total_seconds() > 86400
+        last_sync = last_run.completed_at.isoformat() + "Z"
+        last_sync_count = last_run.items_processed
     else:
-        sync_stale = True
+        latest_cve_ts = db.query(func.max(CVECache.first_cached_at)).scalar()
+        cve_count = db.query(func.count(CVECache.cve_id)).scalar() or 0
+        if latest_cve_ts and cve_count > 0:
+            sync_stale = (datetime.now(timezone.utc).replace(tzinfo=None) - latest_cve_ts).total_seconds() > 86400
+            last_sync = latest_cve_ts.isoformat() + "Z"
+            last_sync_count = cve_count
+        else:
+            sync_stale = True
+            last_sync = None
+            last_sync_count = None
 
     # Recent failures in the past 48h, excluding user-initiated cancels, one per job
     raw_failed = (
@@ -116,22 +135,12 @@ def overview(
     kev_open = (
         db.query(func.count(AssetCVEMatch.cve_id.distinct()))
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
-        .filter(AssetCVEMatch.status.in_(("open", "wip")), CVECache.is_kev.is_(True))
-        .scalar() or 0
-    )
-
-    # Count of distinct CVEs whose newest match landed within the "new" window.
-    # Uses AssetCVEMatch.detected_at (not CVECache.first_cached_at) so this
-    # tile counts NEW DETECTIONS on the fleet, not new NVD entries in the
-    # cache. A re-modified 2020 CVE that maps to no new asset does not bump
-    # this counter.
-    new_window_hours = int(config.get("ui.new_match_window_hours", 168))
-    new_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=new_window_hours)
-    new_this_window = (
-        db.query(func.count(AssetCVEMatch.cve_id.distinct()))
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .filter(
-            AssetCVEMatch.detected_at >= new_cutoff,
             AssetCVEMatch.status.in_(("open", "wip")),
+            CVECache.is_kev.is_(True),
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
         )
         .scalar() or 0
     )
@@ -142,11 +151,9 @@ def overview(
         wip=int(status_counts.get("wip", 0)),
         mitigated=int(status_counts.get("mitigated", 0)),
         kev_open=int(kev_open),
-        new_this_window=int(new_this_window),
-        new_window_hours=new_window_hours,
         by_severity={k or "UNKNOWN": int(v) for k, v in by_sev.items()},
-        last_sync=last_run.completed_at.isoformat() + "Z" if last_run and last_run.completed_at else None,
-        last_sync_count=last_run.items_processed if last_run else None,
+        last_sync=last_sync,
+        last_sync_count=last_sync_count,
         sync_stale=sync_stale,
         failed_jobs=failed_jobs,
     )
@@ -154,7 +161,9 @@ def overview(
 
 class TimelinePoint(BaseModel):
     date: str
-    count: int
+    count: int = 0
+    intel_count: int = 0
+    ghsa_count: int = 0
     by_severity: dict[str, int] = {}  # {"CRITICAL": 3, "HIGH": 7, ...}
 
 
@@ -165,12 +174,25 @@ def timeline(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> list[TimelinePoint]:
-    """Detections grouped by day + severity.
+    """Daily Asset detections + CVE Intel + GitHub Advisory findings.
 
     ``year`` returns Jan 1 → Dec 31 of that year (powers the heatmap on the
     dashboard). ``days`` returns the trailing-N window (powers the 7d-vs-
     prev trend stat). ``year`` wins when both are set.
     """
+    from app.api._intel import ignored_cves_subquery
+    from app.models.ghsa import GHSACache
+
+    if year is not None:
+        start = datetime(year, 1, 1)
+        end = datetime(year + 1, 1, 1)
+    else:
+        if days is None:
+            days = int(config.get("display.default_dashboard_range_days", 30))
+        start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+        end = None
+
+    # 1. Asset vulnerability detections (grouped by day + severity)
     qry = (
         db.query(
             func.date_trunc("day", AssetCVEMatch.detected_at).label("d"),
@@ -178,34 +200,73 @@ def timeline(
             func.count(AssetCVEMatch.id).label("n"),
         )
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
-    )
-    if year is not None:
-        start = datetime(year, 1, 1)
-        end = datetime(year + 1, 1, 1)
-        qry = qry.filter(AssetCVEMatch.detected_at >= start,
-                         AssetCVEMatch.detected_at < end)
-    else:
-        if days is None:
-            days = int(config.get("display.default_dashboard_range_days", 30))
-        since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
-        qry = qry.filter(AssetCVEMatch.detected_at >= since)
-    # One pass — group by (day, severity) so the frontend can render either
-    # a single-series count (sum) or a stacked-by-severity area chart from
-    # the same payload.
-    rows = (
-        qry.group_by("d", "sev")
-        .order_by("d").all()
-    )
-    out: dict[str, TimelinePoint] = {}
-    for d, sev, n in rows:
-        key = d.date().isoformat()
-        if key not in out:
-            out[key] = TimelinePoint(date=key, count=0, by_severity={})
-        out[key].count += int(n)
-        out[key].by_severity[(sev or "UNKNOWN").upper()] = (
-            out[key].by_severity.get((sev or "UNKNOWN").upper(), 0) + int(n)
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+        .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+            AssetCVEMatch.detected_at >= start,
         )
-    return list(out.values())
+    )
+    if end is not None:
+        qry = qry.filter(AssetCVEMatch.detected_at < end)
+
+    out: dict[str, TimelinePoint] = {}
+    for d, sev, n in qry.group_by("d", "sev").order_by("d").all():
+        if d is None:
+            continue
+        key = d.date().isoformat()
+        pt = out.setdefault(key, TimelinePoint(date=key))
+        pt.count += int(n)
+        sev_key = (sev or "UNKNOWN").upper()
+        pt.by_severity[sev_key] = pt.by_severity.get(sev_key, 0) + int(n)
+
+    # 2. CVE Intel findings (published_date, scored & non-rejected, excluding ignored)
+    intel_qry = (
+        db.query(
+            func.date_trunc("day", CVECache.published_date).label("d"),
+            func.count(CVECache.cve_id).label("n"),
+        )
+        .filter(
+            CVECache.is_rejected.is_(False),
+            CVECache.published_date.isnot(None),
+            CVECache.published_date >= start,
+            CVECache.severity.isnot(None),
+            func.upper(CVECache.severity) != "UNKNOWN",
+            ~CVECache.cve_id.in_(ignored_cves_subquery(user, db)),
+        )
+    )
+    if end is not None:
+        intel_qry = intel_qry.filter(CVECache.published_date < end)
+
+    for d, n in intel_qry.group_by("d").all():
+        if d is None:
+            continue
+        key = d.date().isoformat()
+        pt = out.setdefault(key, TimelinePoint(date=key))
+        pt.intel_count += int(n)
+
+    # 3. GitHub Advisory findings (published_at)
+    gh_qry = (
+        db.query(
+            func.date_trunc("day", GHSACache.published_at).label("d"),
+            func.count(GHSACache.ghsa_id).label("n"),
+        )
+        .filter(
+            GHSACache.published_at.isnot(None),
+            GHSACache.published_at >= start,
+        )
+    )
+    if end is not None:
+        gh_qry = gh_qry.filter(GHSACache.published_at < end)
+
+    for d, n in gh_qry.group_by("d").all():
+        if d is None:
+            continue
+        key = d.date().isoformat()
+        pt = out.setdefault(key, TimelinePoint(date=key))
+        pt.ghsa_count += int(n)
+
+    return [out[k] for k in sorted(out.keys())]
 
 
 class TopCVEAsset(BaseModel):
@@ -237,7 +298,12 @@ def top_cves(
             CVECache.epss_score,
         )
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
-        .filter(AssetCVEMatch.status.in_(("open", "wip")))
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+        .filter(
+            AssetCVEMatch.status.in_(("open", "wip")),
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+        )
         .group_by(AssetCVEMatch.cve_id, CVECache.severity, CVECache.is_kev, CVECache.epss_score)
         .order_by(func.count(AssetCVEMatch.asset_id.distinct()).desc())
         .limit(limit).all()
@@ -268,7 +334,9 @@ def top_cves(
         .select_from(AssetCVEMatch)
         .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .where(AssetCVEMatch.cve_id.in_(cve_ids),
-               AssetCVEMatch.status.in_(("open", "wip")))
+               AssetCVEMatch.status.in_(("open", "wip")),
+               AssetCVEMatch.asset_version_history_id.is_(None),
+               Asset.status == "active")
         .distinct()
         .subquery()
     )
@@ -315,7 +383,10 @@ def cve_publish_timeline(
             func.count(CVECache.cve_id.distinct()).label("n"),
         )
         .join(AssetCVEMatch, AssetCVEMatch.cve_id == CVECache.cve_id)
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
             CVECache.is_rejected.is_(False),
             CVECache.published_date.isnot(None),
             CVECache.published_date >= cutoff,
@@ -357,7 +428,10 @@ def watchlist_summary(
 
     keywords = [
         kw.keyword
-        for kw in db.query(UserWatchlistKeyword).order_by(UserWatchlistKeyword.created_at).all()
+        for kw in db.query(UserWatchlistKeyword)
+        .filter(UserWatchlistKeyword.user_id == user.id)
+        .order_by(UserWatchlistKeyword.created_at)
+        .all()
     ]
     if not keywords:
         return WatchlistSummary(total=0, critical=0, high=0, medium=0, low=0, kev=0, keywords=[], recent=[])
@@ -459,10 +533,13 @@ def new_kev_hits(
             func.min(AssetCVEMatch.detected_at).label("first_detected"),
         )
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .filter(
             CVECache.is_kev.is_(True),
             AssetCVEMatch.detected_at >= since,
             AssetCVEMatch.status.in_(("open", "wip")),
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
         )
         .group_by(
             AssetCVEMatch.cve_id, CVECache.severity,

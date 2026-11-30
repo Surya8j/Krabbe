@@ -54,3 +54,8 @@ test_catchall
 test_catchall.c
 *.out
 a.out
+nmap.txt
+vulnerabilities.csv
+parse_*.py
+backend/scripts/asset_add.py
+backend/scripts/test_*.py

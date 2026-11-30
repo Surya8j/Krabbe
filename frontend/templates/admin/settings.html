@@ -2,8 +2,86 @@
 {% block title %}Settings &middot; Admin{% endblock %}
 {% block content %}
 
-<div class="page-header"><div class="page-header-title">System Settings</div></div>
-<p class="text-muted small">Operational policy. Some changes apply to the next scheduled run, not in-flight jobs.</p>
+<div class="page-header">
+  <div>
+    <div class="page-header-title">System Settings</div>
+    <div class="page-header-sub">Operational policy. Some changes apply to the next scheduled run, not in-flight jobs.</div>
+  </div>
+</div>
+
+<!-- Quick toggle card for 0.0.0.0 network hosting -->
+<div class="card mb-3" id="host-0000-card">
+  <div class="card-body d-flex justify-content-between align-items-center gap-3">
+    <div>
+      <div class="d-flex align-items-center gap-2 mb-1">
+        <span class="fw-semibold">Host on <code>0.0.0.0</code> (Allow LAN / External Access)</span>
+        <span class="badge bg-secondary" id="host-0000-badge">Loading…</span>
+      </div>
+      <div class="small text-muted">
+        When turned <strong>ON</strong>, the application accepts connections on <code>0.0.0.0:8000</code> and your machine's LAN IP.
+        When turned <strong>OFF</strong>, access is restricted strictly to local loopback (<code>127.0.0.1</code> / <code>localhost</code>).
+      </div>
+    </div>
+    <div class="d-flex align-items-center gap-2">
+      <label class="toggle-switch" title="Toggle 0.0.0.0 hosting on or off">
+        <input type="checkbox" id="host-0000-toggle" disabled>
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
+  </div>
+</div>
+
+<!-- External CVE Lookup API Key card -->
+<div class="card mb-3" id="ext-api-card">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-2">
+      <div>
+        <div class="fw-semibold mb-1">External CVE Lookup Endpoint (<code>/api/cves/lookup</code>)</div>
+        <div class="small text-muted">
+          Open endpoint for external services. Returns cached CVE details in NIST NVD 2.0 format, or automatically fetches from NIST NVD and caches on the fly if not cached.
+        </div>
+      </div>
+    </div>
+    <div class="row g-2 align-items-center mt-1">
+      <div class="col-md-6">
+        <input type="text" class="form-control form-control-sm font-monospace" id="ext-api-key-input" placeholder="API Key (api.external_key)">
+      </div>
+      <div class="col-md-auto d-flex gap-2">
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ext-api-gen-btn">Generate Key</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="ext-api-copy-btn">Copy Key</button>
+        <button type="button" class="btn btn-sm btn-primary" id="ext-api-save-btn">Save Key</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Application Logo card -->
+<div class="card mb-3" id="app-logo-card">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3">
+      <div class="d-flex align-items-center gap-3">
+        <div class="d-flex align-items-center justify-content-center border rounded p-2"
+             style="width:56px;height:56px;background:var(--bg-subtle, rgba(128,128,128,0.08));flex-shrink:0">
+          <img id="app-logo-preview" src="{{ app_logo }}" alt="Current logo"
+               style="max-width:40px;max-height:40px;object-fit:contain">
+        </div>
+        <div>
+          <div class="fw-semibold mb-1">Application Logo (<code>app.logo</code>)</div>
+          <div class="small text-muted">
+            Displayed in the sidebar header, sign-in page, and browser tab icon. Supports SVG, PNG, JPG, WebP, GIF, or ICO (max 2 MB).
+          </div>
+        </div>
+      </div>
+      <div class="d-flex align-items-center flex-wrap gap-2">
+        <input type="file" class="form-control form-control-sm" id="app-logo-file"
+               accept="image/svg+xml,image/png,image/jpeg,image/webp,image/gif,image/x-icon,.svg,.png,.jpg,.jpeg,.webp,.gif,.ico"
+               style="max-width:260px">
+        <button type="button" class="btn btn-sm btn-primary" id="app-logo-save-btn">Upload Logo</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="app-logo-reset-btn">Reset to Default</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <ul class="nav nav-tabs" id="settings-tabs" role="tablist"></ul>
 <div class="tab-content border border-top-0 p-3" id="settings-content"></div>
@@ -33,6 +111,10 @@ function inputFor(item) {
     return "<textarea class='form-control form-control-sm font-monospace' data-key='" + item.key + "' "
       + "rows='8' style='resize:vertical;white-space:pre-wrap'>" + escapeHtml(v ?? "") + "</textarea>";
   }
+  if (item.key === "app.logo" && typeof v === "string" && v.startsWith("data:image/")) {
+    return "<input type='text' class='form-control form-control-sm' data-key='app.logo' "
+      + "value='' placeholder='(custom uploaded image — use card above or enter /static/... path)'>";
+  }
   // string / secret
   const broken = item.decrypt_failed === true;
   const placeholder = broken
@@ -56,10 +138,68 @@ function parseValue(input, type) {
   return v;
 }
 
+function updateHost0000UI(enabled) {
+  const toggle = document.getElementById("host-0000-toggle");
+  const badge = document.getElementById("host-0000-badge");
+  if (toggle) {
+    toggle.checked = !!enabled;
+    toggle.disabled = false;
+  }
+  if (badge) {
+    if (enabled) {
+      badge.className = "badge bg-success";
+      badge.textContent = "ON · 0.0.0.0:8000";
+    } else {
+      badge.className = "badge bg-secondary";
+      badge.textContent = "OFF · 127.0.0.1 only";
+    }
+  }
+  const tableSelect = document.querySelector("[data-key='network.allow_0000']:not(.save-btn)");
+  if (tableSelect) {
+    tableSelect.value = enabled ? "true" : "false";
+  }
+}
+
+function updateLogoUI(logoVal) {
+  const src = (logoVal || "").trim() || "/static/favicon.svg";
+  const preview = document.getElementById("app-logo-preview");
+  if (preview) preview.src = src;
+  const sidebarLogo = document.getElementById("sidebar-logo-img");
+  if (sidebarLogo) sidebarLogo.src = src;
+  const favicon = document.getElementById("app-favicon");
+  if (favicon) favicon.href = src;
+  const tblInput = document.querySelector("[data-key='app.logo']:not(.save-btn)");
+  if (tblInput) {
+    if (src.startsWith("data:image/")) {
+      tblInput.value = "";
+      tblInput.placeholder = "(custom uploaded image — use card above or enter /static/... path)";
+    } else {
+      tblInput.value = src;
+      tblInput.placeholder = "";
+    }
+  }
+}
+
 async function load() {
   const res = await api("/api/admin/settings");
   if (!res.ok) return;
   const grouped = await res.json();
+
+  // Sync top 0.0.0.0 toggle switch from network.allow_0000
+  const netItems = grouped["network"] || [];
+  const hostItem = netItems.find(it => it.key === "network.allow_0000");
+  updateHost0000UI(hostItem ? hostItem.value !== false : true);
+  const extKeyItem = netItems.find(it => it.key === "api.external_key");
+  const extKeyInput = document.getElementById("ext-api-key-input");
+  if (extKeyInput && extKeyItem) {
+    extKeyInput.value = extKeyItem.value || "";
+  }
+  const appItems = grouped["app"] || [];
+  const logoItem = appItems.find(it => it.key === "app.logo");
+  if (logoItem) {
+    updateLogoUI(logoItem.value);
+  }
+
   const tabs = document.getElementById("settings-tabs");
   const content = document.getElementById("settings-content");
   tabs.innerHTML = ""; content.innerHTML = "";
@@ -68,7 +208,7 @@ async function load() {
     tabs.innerHTML += "<li class='nav-item'><button class='nav-link" + (i === 0 ? " active" : "") +
       "' data-bs-toggle='tab' data-bs-target='#tab-" + cat + "'>" + cat + "</button></li>";
     const items = grouped[cat];
-    let body = "<table class='table table-sm align-middle'><thead><tr><th>Key</th><th>Value</th><th></th></tr></thead><tbody>";
+    let body = "<table class='table table-sm table-hover align-middle mb-0'><thead class='table-light'><tr><th>Key</th><th>Value</th><th></th></tr></thead><tbody>";
     items.forEach(it => {
       const brokenBadge = it.decrypt_failed
         ? " <span class='badge bg-warning text-dark ms-1' title='Secret cannot be decrypted — SECRET_KEY likely rotated. Paste a new value to overwrite.'>undecryptable</span>"
@@ -93,15 +233,193 @@ async function load() {
       try { value = parseValue(input, type); } catch (e) { toast(e.message, "danger"); return; }
       // Empty secret means "leave unchanged" — skip
       if (type === "secret" && value === "") { toast("Empty (unchanged)", "info"); return; }
+      // Empty app.logo when custom uploaded image is active means "leave unchanged"
+      if (key === "app.logo" && value === "" && (input.placeholder || "").includes("custom uploaded image")) {
+        toast("Unchanged — use 'Reset to Default' above to clear custom logo", "info");
+        return;
+      }
       const res = await api("/api/admin/settings/" + encodeURIComponent(key), {
         method: "PUT", body: JSON.stringify({ value }),
       });
-      if (res.ok) toast("Saved " + key, "success");
-      else { const d = await res.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
+      if (res.ok) {
+        if (key === "network.allow_0000") updateHost0000UI(value);
+        if (key === "api.external_key") {
+          const extKeyInput = document.getElementById("ext-api-key-input");
+          if (extKeyInput) extKeyInput.value = value;
+        }
+        if (key === "app.logo") updateLogoUI(value);
+        toast("Saved " + key, "success");
+      } else {
+        const d = await res.json().catch(() => ({}));
+        toast(d.detail || "Failed", "danger");
+      }
     });
   });
 }
 
-document.addEventListener("DOMContentLoaded", load);
+document.addEventListener("DOMContentLoaded", () => {
+  const toggle = document.getElementById("host-0000-toggle");
+  if (toggle) {
+    toggle.addEventListener("change", async () => {
+      const enabled = toggle.checked;
+      toggle.disabled = true;
+      try {
+        const res = await api("/api/admin/settings/network.allow_0000", {
+          method: "PUT",
+          body: JSON.stringify({ value: enabled }),
+        });
+        if (res.ok) {
+          updateHost0000UI(enabled);
+          toast(
+            enabled
+              ? "0.0.0.0 hosting enabled (LAN / all interfaces)"
+              : "0.0.0.0 hosting disabled (restricted to 127.0.0.1 / localhost)",
+            "success"
+          );
+        } else {
+          toggle.checked = !enabled;
+          const d = await res.json().catch(() => ({}));
+          toast(d.detail || "Failed to update 0.0.0.0 hosting", "danger");
+        }
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+  }
+  const genBtn = document.getElementById("ext-api-gen-btn");
+  const copyBtn = document.getElementById("ext-api-copy-btn");
+  const saveKeyBtn = document.getElementById("ext-api-save-btn");
+  const extKeyInput = document.getElementById("ext-api-key-input");
+
+  if (genBtn && extKeyInput) {
+    genBtn.addEventListener("click", () => {
+      const bytes = new Uint8Array(24);
+      window.crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      extKeyInput.value = "cve_" + hex;
+    });
+  }
+  if (copyBtn && extKeyInput) {
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(extKeyInput.value || "");
+        toast("API key copied to clipboard", "success");
+      } catch (_) {
+        extKeyInput.select();
+        document.execCommand("copy");
+        toast("API key copied", "success");
+      }
+    });
+  }
+  if (saveKeyBtn && extKeyInput) {
+    saveKeyBtn.addEventListener("click", async () => {
+      const value = (extKeyInput.value || "").trim();
+      if (!value) {
+        toast("API key cannot be empty", "warning");
+        return;
+      }
+      const res = await api("/api/admin/settings/api.external_key", {
+        method: "PUT",
+        body: JSON.stringify({ value }),
+      });
+      if (res.ok) {
+        const tblInput = document.querySelector("[data-key='api.external_key']:not(.save-btn)");
+        if (tblInput) tblInput.value = value;
+        toast("Saved external API key", "success");
+      } else {
+        const d = await res.json().catch(() => ({}));
+        toast(d.detail || "Failed to save API key", "danger");
+      }
+    });
+  }
+
+  const logoFileInput = document.getElementById("app-logo-file");
+  const logoSaveBtn = document.getElementById("app-logo-save-btn");
+  const logoResetBtn = document.getElementById("app-logo-reset-btn");
+  const logoPreview = document.getElementById("app-logo-preview");
+  let pendingLogoDataUrl = null;
+
+  if (logoFileInput) {
+    logoFileInput.addEventListener("change", () => {
+      const file = logoFileInput.files && logoFileInput.files[0];
+      if (!file) {
+        pendingLogoDataUrl = null;
+        return;
+      }
+      if (file.size > 2 * 1024 * 1024) {
+        toast("Logo image must be 2 MB or smaller", "warning");
+        logoFileInput.value = "";
+        pendingLogoDataUrl = null;
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const result = ev.target && ev.target.result;
+        if (typeof result === "string" && result.startsWith("data:image/")) {
+          pendingLogoDataUrl = result;
+          if (logoPreview) logoPreview.src = result;
+        } else {
+          toast("Unsupported image file format", "warning");
+          logoFileInput.value = "";
+          pendingLogoDataUrl = null;
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  if (logoSaveBtn) {
+    logoSaveBtn.addEventListener("click", async () => {
+      if (!pendingLogoDataUrl) {
+        toast("Select an image file first", "warning");
+        return;
+      }
+      logoSaveBtn.disabled = true;
+      try {
+        const res = await api("/api/admin/settings/app.logo", {
+          method: "PUT",
+          body: JSON.stringify({ value: pendingLogoDataUrl }),
+        });
+        if (res.ok) {
+          updateLogoUI(pendingLogoDataUrl);
+          if (logoFileInput) logoFileInput.value = "";
+          pendingLogoDataUrl = null;
+          toast("Application logo updated", "success");
+        } else {
+          const d = await res.json().catch(() => ({}));
+          toast(d.detail || "Failed to update logo", "danger");
+        }
+      } finally {
+        logoSaveBtn.disabled = false;
+      }
+    });
+  }
+
+  if (logoResetBtn) {
+    logoResetBtn.addEventListener("click", async () => {
+      logoResetBtn.disabled = true;
+      try {
+        const defaultLogo = "/static/favicon.svg";
+        const res = await api("/api/admin/settings/app.logo", {
+          method: "PUT",
+          body: JSON.stringify({ value: defaultLogo }),
+        });
+        if (res.ok) {
+          updateLogoUI(defaultLogo);
+          if (logoFileInput) logoFileInput.value = "";
+          pendingLogoDataUrl = null;
+          toast("Application logo reset to default", "success");
+        } else {
+          const d = await res.json().catch(() => ({}));
+          toast(d.detail || "Failed to reset logo", "danger");
+        }
+      } finally {
+        logoResetBtn.disabled = false;
+      }
+    });
+  }
+
+  load();
+});
 </script>
 {% endblock %}

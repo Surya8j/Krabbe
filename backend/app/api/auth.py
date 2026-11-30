@@ -249,17 +249,12 @@ def change_password(
                 action="auth.password_changed",
                 ip_address=ctx["ip"], user_agent=ctx["user_agent"])
 
-    # Revoke existing session and create a new one so jti stays valid
-    old_token = request.cookies.get(COOKIE_NAME)
-    if old_token:
-        from app.services.auth_service import decode_access_token
-        old_payload = decode_access_token(old_token)
-        if old_payload and old_payload.get("jti"):
-            old_sess = db.query(UserSession).filter(
-                UserSession.jti == old_payload["jti"]
-            ).one_or_none()
-            if old_sess:
-                old_sess.revoked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    # Revoke all active sessions for this user (cookies + Bearer tokens) and issue a new one
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.query(UserSession).filter(
+        UserSession.user_id == user.id,
+        UserSession.revoked_at.is_(None),
+    ).update({"revoked_at": now}, synchronize_session=False)
 
     jti = str(uuid.uuid4())
     db.add(UserSession(

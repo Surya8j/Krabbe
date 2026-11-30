@@ -12,6 +12,19 @@ from sqlalchemy.orm import Session
 from app.models import AuditLog
 
 
+import ipaddress
+
+
+def _clean_ip(ip: str | None) -> str | None:
+    if not ip:
+        return None
+    try:
+        ipaddress.ip_address(ip)
+        return ip
+    except ValueError:
+        return None
+
+
 def write_audit(
     db: Session,
     *,
@@ -26,12 +39,12 @@ def write_audit(
 ) -> None:
     db.add(AuditLog(
         user_id=user_id,
-        actor_username=actor_username,
-        action=action,
-        resource_type=resource_type,
-        resource_id=resource_id,
+        actor_username=(actor_username[:50] if actor_username else None),
+        action=action[:100],
+        resource_type=(resource_type[:50] if resource_type else None),
+        resource_id=(str(resource_id)[:100] if resource_id is not None else None),
         details=details,
-        ip_address=ip_address,
-        user_agent=user_agent,
+        ip_address=_clean_ip(ip_address),
+        user_agent=(user_agent[:500] if user_agent else None),
     ))
     db.flush()

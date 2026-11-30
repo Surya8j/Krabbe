@@ -52,23 +52,27 @@ function clearAssetSelection() {
 }
 
 async function loadTaxonomies() {
-  // Public listing of active taxonomy values is exposed via the admin endpoint;
-  // for non-admins we rely on what the dashboard knows. Falling back to fixed lists.
-  const fallbackCrit = [
+  let critList = [
     { code: "critical", label: "Critical" },
     { code: "high", label: "High" },
     { code: "medium", label: "Medium" },
     { code: "low", label: "Low" },
   ];
-  const fallbackType = [
+  let typeList = [
     { code: "server", label: "Server" }, { code: "application", label: "Application" },
     { code: "network_device", label: "Network Device" }, { code: "database", label: "Database" },
     { code: "endpoint", label: "Endpoint" }, { code: "container", label: "Container" },
     { code: "cloud_service", label: "Cloud Service" },
   ];
-  fillSelect("filter-criticality", fallbackCrit, "All criticalities");
-  fillSelect("new-asset-form criticality_code", fallbackCrit, "—", true);
-  fillSelect("new-asset-form asset_type_code", fallbackType, "—", true);
+  const taxRes = await api("/api/assets/taxonomies");
+  if (taxRes.ok) {
+    const taxData = await taxRes.json();
+    if (Array.isArray(taxData.criticality) && taxData.criticality.length) critList = taxData.criticality;
+    if (Array.isArray(taxData.asset_type) && taxData.asset_type.length) typeList = taxData.asset_type;
+  }
+  fillSelect("filter-criticality", critList, "All criticalities");
+  fillSelect("new-asset-form criticality_code", critList, "—", true);
+  fillSelect("new-asset-form asset_type_code", typeList, "—", true);
 
   // Load tags for filter dropdown
   const tagRes = await api("/api/assets/tags");
@@ -167,14 +171,14 @@ async function loadAssets() {
       "<td>" + escapeHtml(a.product) + "</td>" +
       "<td>" + escapeHtml(a.version_friendly) + (a.version_friendly !== a.version_nvd
         ? ' <span class="text-muted small">(' + escapeHtml(a.version_nvd) + ")</span>" : "") + "</td>" +
-      "<td data-col='type'><span class='badge bg-light text-dark'>" + a.version_type + "</span></td>" +
+      "<td data-col='type'><span class='badge bg-light text-dark'>" + escapeHtml(a.version_type || "") + "</span></td>" +
       "<td data-col='tags'>" + (a.tags && a.tags.length ? a.tags.map(t => "<span class='badge bg-secondary me-1'>" + escapeHtml(t) + "</span>").join("") : "—") + "</td>" +
       "<td data-col='hostname'>" + escapeHtml(a.hostname || "") + "</td>" +
-      "<td data-col='criticality'>" + (a.criticality_code || "—") + "</td>" +
+      "<td data-col='criticality'>" + escapeHtml(a.criticality_code || "—") + "</td>" +
       "<td data-col='risk'>" + riskBadge(a.risk_score) + "</td>" +
       "<td>" + (a.status === "active"
         ? '<span class="badge bg-success">active</span>'
-        : '<span class="badge bg-secondary">' + a.status + "</span>") + "</td>" +
+        : '<span class="badge bg-secondary">' + escapeHtml(a.status || "") + "</span>") + "</td>" +
       "<td><a class='btn btn-sm btn-outline-primary' href='/assets/" + a.id + "'>View</a></td>";
     tr.querySelector(".asset-row-check").addEventListener("change", (e) => {
       const id = parseInt(e.target.dataset.id);
@@ -256,11 +260,11 @@ async function detectResolution() {
     vendor: f.vendor.value, product: f.product.value, version: f.version_friendly.value,
   });
   const res = await api("/api/assets/preview/version-resolution?" + params);
-  if (!res.ok) { toast("Detection failed", "danger"); return; }
+  if (!res.ok) { await window.apiErrorToast(res, "Detection failed"); return; }
   const d = await res.json();
   document.getElementById("resolution-block").classList.remove("d-none");
   f.version_nvd_display.value = d.nvd;
-  if (d.cpe_string && !f.cpe_string.value) f.cpe_string.value = d.cpe_string;
+  if (d.cpe_string) f.cpe_string.value = d.cpe_string;
 
   const sug = document.getElementById("cpe-suggestions");
   sug.innerHTML = "";
@@ -281,31 +285,43 @@ async function detectResolution() {
 
 async function saveAsset() {
   const f = document.getElementById("new-asset-form");
+  const btn = document.getElementById("save-asset-btn");
   const msg = document.getElementById("new-asset-msg");
   msg.classList.add("d-none");
+  if (f && !f.reportValidity()) return;
+  if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
   const body = {
-    vendor: f.vendor.value, product: f.product.value,
-    version_friendly: f.version_friendly.value,
+    vendor: f.vendor.value.trim(), product: f.product.value.trim(),
+    version_friendly: f.version_friendly.value.trim(),
     version_type: f.version_type.value,
-    hostname: f.hostname.value || null,
-    ip_address: f.ip_address.value || null,
+    hostname: f.hostname.value.trim() || null,
+    ip_address: f.ip_address.value.trim() || null,
     asset_type_code: f.asset_type_code.value || null,
     criticality_code: f.criticality_code.value || null,
-    cpe_string: f.cpe_string.value || null,
+    cpe_string: f.cpe_string.value.trim() || null,
     notes: f.notes.value || null,
-    tags: [],
+    tags: (f.tags ? f.tags.value : "").split(",").map(t => t.trim()).filter(Boolean),
   };
-  const res = await api("/api/assets", { method: "POST", body: JSON.stringify(body) });
+  let res;
+  try {
+    res = await api("/api/assets", { method: "POST", body: JSON.stringify(body) });
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Save"; }
+  }
   if (res.ok) {
-    bootstrap.Modal.getInstance(document.getElementById("new-asset-modal")).hide();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById("new-asset-modal")).hide();
     f.reset();
     document.getElementById("resolution-block").classList.add("d-none");
+    const sug = document.getElementById("cpe-suggestions");
+    if (sug) sug.innerHTML = "";
+    const cpeSearch = document.getElementById("new-cpe-search");
+    if (cpeSearch) cpeSearch.value = "";
     toast("Asset created", "success");
     loadAssets();
   } else {
     const data = await res.json().catch(() => ({}));
     msg.className = "alert alert-danger mt-3";
-    msg.textContent = (data.detail && (data.detail.msg || data.detail)) || "Failed";
+    msg.textContent = window.formatApiError ? window.formatApiError(data, "Failed") : ((data.detail && (data.detail.msg || data.detail)) || "Failed");
     msg.classList.remove("d-none");
   }
 }
@@ -333,6 +349,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (status) p.set("status", status);
     const res = await api("/api/assets/all-ids?" + p);
     if (!res.ok) { e.target.checked = false; return; }
+    if (!document.getElementById("asset-select-all").checked) return;
     const data = await res.json();
     data.ids.forEach(id => _selectedAssets.add(id));
     document.querySelectorAll(".asset-row-check").forEach(cb => cb.checked = true);
@@ -394,21 +411,110 @@ document.addEventListener("DOMContentLoaded", () => {
   wireCpeTypeahead({
     searchInput: document.getElementById("new-cpe-search"),
     resultsEl:   document.getElementById("new-cpe-results"),
-    onPick: ({ vendor, product, cpe_prefix }) => {
+    onPick: async ({ vendor, product, cpe_prefix }) => {
       const f = document.getElementById("new-asset-form");
       f.vendor.value = vendor;
       f.product.value = product;
-      f.cpe_string.value = cpe_prefix;
+      document.getElementById("resolution-block").classList.remove("d-none");
+      const v = f.version_friendly.value.trim();
+      if (v) {
+        const p = new URLSearchParams({ vendor, product, version: v });
+        const r = await api("/api/assets/preview/version-resolution?" + p);
+        const resolved = r.ok ? (await r.json()).nvd : v;
+        if (f.version_nvd_display) f.version_nvd_display.value = resolved || v;
+        f.cpe_string.value = cpe_prefix + ":" + (resolved || v) + ":*:*:*:*:*:*:*";
+      } else {
+        if (f.version_nvd_display) f.version_nvd_display.value = "";
+        f.cpe_string.value = cpe_prefix;
+      }
     },
   });
+  const newForm = document.getElementById("new-asset-form");
+  if (newForm && newForm.version_friendly) {
+    let _newVerTimer;
+    newForm.version_friendly.addEventListener("input", () => {
+      const cpe = newForm.cpe_string.value.trim();
+      if (!cpe.startsWith("cpe:2.3:")) return;
+      const parts = cpe.split(":");
+      if (parts.length < 5) return;
+      const prefix = parts.slice(0, 5).join(":");
+      const v = newForm.version_friendly.value.trim();
+      if (!v) {
+        if (newForm.version_nvd_display) newForm.version_nvd_display.value = "";
+        newForm.cpe_string.value = prefix;
+        return;
+      }
+      clearTimeout(_newVerTimer);
+      _newVerTimer = setTimeout(async () => {
+        const vendor = newForm.vendor.value.trim();
+        const product = newForm.product.value.trim();
+        let resolved = v;
+        if (vendor && product) {
+          const p = new URLSearchParams({ vendor, product, version: v });
+          const r = await api("/api/assets/preview/version-resolution?" + p);
+          if (r.ok) resolved = (await r.json()).nvd || v;
+        }
+        if (newForm.version_nvd_display) newForm.version_nvd_display.value = resolved;
+        const curParts = newForm.cpe_string.value.trim().split(":");
+        if (curParts.length >= 5) {
+          while (curParts.length < 13) curParts.push("*");
+          curParts[5] = resolved;
+          newForm.cpe_string.value = curParts.slice(0, 13).join(":");
+        }
+      }, 200);
+    });
+  }
+  function _updateAssetsClearBtn() {
+    const q = document.getElementById("filter-q").value.trim();
+    const crit = document.getElementById("filter-criticality").value;
+    const status = document.getElementById("filter-status").value;
+    const tag = document.getElementById("filter-tag").value;
+    const active = Boolean(q || crit || tag || status !== "active");
+    const btn = document.getElementById("clear-filters-btn");
+    if (btn) btn.classList.toggle("d-none", !active);
+  }
+  const clearAssetsFiltersBtn = document.getElementById("clear-filters-btn");
+  if (clearAssetsFiltersBtn) {
+    clearAssetsFiltersBtn.addEventListener("click", () => {
+      document.getElementById("filter-q").value = "";
+      document.getElementById("filter-criticality").value = "";
+      document.getElementById("filter-status").value = "active";
+      document.getElementById("filter-tag").value = "";
+      _updateAssetsClearBtn();
+      updateAssetBulkBar();
+      _state.page = 1;
+      loadAssets();
+    });
+  }
+  const exportAssetsBtn = document.getElementById("export-btn");
+  if (exportAssetsBtn) {
+    exportAssetsBtn.addEventListener("click", () => {
+      const p = new URLSearchParams();
+      const q = document.getElementById("filter-q").value.trim();
+      const crit = document.getElementById("filter-criticality").value;
+      const status = document.getElementById("filter-status").value;
+      const tag = document.getElementById("filter-tag").value;
+      if (q) p.set("q", q);
+      if (crit) p.set("criticality", crit);
+      p.set("status", status);
+      if (tag) p.set("tag", tag);
+      window.location.href = "/api/export/assets?" + p.toString();
+    });
+  }
+
   let timer;
   ["filter-q", "filter-criticality", "filter-status", "filter-tag"].forEach(id => {
-    document.getElementById(id).addEventListener("input", () => {
+    const el = document.getElementById(id);
+    const handler = () => {
+      _updateAssetsClearBtn();
       clearTimeout(timer);
       timer = setTimeout(() => { _state.page = 1; loadAssets(); }, 250);
       if (id === "filter-status") updateAssetBulkBar();
-    });
+    };
+    el.addEventListener("input", handler);
+    el.addEventListener("change", handler);
   });
+  _updateAssetsClearBtn();
   document.querySelectorAll("#assets-table th.sortable").forEach(th => {
     th.addEventListener("click", () => {
       const col = th.dataset.sort;
@@ -462,7 +568,7 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("bulk-comp-version-type").value = "semantic";
     document.getElementById("bulk-comp-cpe-preview").classList.add("d-none");
     document.getElementById("bulk-comp-msg").classList.add("d-none");
-    new bootstrap.Modal(document.getElementById("bulk-comp-modal")).show();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById("bulk-comp-modal")).show();
   });
 
   document.getElementById("bulk-comp-save-btn").addEventListener("click", async () => {
@@ -498,10 +604,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("detect-btn").addEventListener("click", detectResolution);
   document.getElementById("save-asset-btn").addEventListener("click", saveAsset);
+  if (newForm) {
+    newForm.addEventListener("submit", (e) => { e.preventDefault(); saveAsset(); });
+  }
 
   // Import CSV
   document.getElementById("import-btn").addEventListener("click", () => {
-    new bootstrap.Modal(document.getElementById("import-modal")).show();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById("import-modal")).show();
   });
 
   document.getElementById("import-submit-btn").addEventListener("click", async () => {
@@ -517,11 +626,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const data = await res.json().catch(() => ({}));
     resultEl.className = res.ok ? "alert alert-success" : "alert alert-danger";
     resultEl.innerHTML = res.ok
-      ? "<strong>Done:</strong> " + data.created + " created"
-        + (data.duplicates ? ", " + data.duplicates + " duplicate(s) skipped" : "")
-        + (data.skipped ? ", " + data.skipped + " row(s) failed" : "") + "."
-        + (data.errors && data.errors.length ? "<br><small class='text-danger'>" + data.errors.join("<br>") + "</small>" : "")
-      : "Import failed: " + (data.detail || "unknown error") + ".";
+      ? "<strong>Done:</strong> " + Number(data.created || 0) + " created"
+        + (data.duplicates ? ", " + Number(data.duplicates) + " duplicate(s) skipped" : "")
+        + (data.skipped ? ", " + Number(data.skipped) + " row(s) failed" : "") + "."
+        + (data.errors && data.errors.length ? "<br><small class='text-danger'>" + data.errors.map(escapeHtml).join("<br>") + "</small>" : "")
+      : "Import failed: " + escapeHtml(String(data.detail || "unknown error")) + ".";
     resultEl.classList.remove("d-none");
     if (res.ok && data.created > 0) loadAssets();
   });

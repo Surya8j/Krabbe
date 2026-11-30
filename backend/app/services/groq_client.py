@@ -49,7 +49,7 @@ async def analyse_cve(
     prompt = _USER_TEMPLATE.format(
         cve_id=cve_id,
         severity=severity or "Unknown",
-        score=cvss_score or "N/A",
+        score=cvss_score if cvss_score is not None else "N/A",
         vector=cvss_vector or "N/A",
         cwes=", ".join(cwe_ids) if cwe_ids else "N/A",
         description=(description or "No description available.")[:1500],
@@ -76,10 +76,14 @@ async def analyse_cve(
                 raise RuntimeError(
                     f"Groq request failed — DNS resolution error for {_GROQ_URL!r}. "
                     f"Check container network / upstream DNS."
-                ) from e
-            raise
+                ) from None
+            raise RuntimeError(f"Groq request network error: {e}") from None
         r.raise_for_status()
         data = r.json()
-        text = data["choices"][0]["message"]["content"].strip()
+        choices = data.get("choices") or []
+        content = (choices[0].get("message") or {}).get("content") if choices else None
+        if not content or not str(content).strip():
+            raise RuntimeError("Groq response contained no analysis text")
+        text = str(content).strip()
         logger.info(f"groq_client: analysed {cve_id} ({len(text)} chars)")
         return text

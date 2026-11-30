@@ -73,6 +73,7 @@ def engine():
     admin_engine.dispose()
 
     e = create_engine(TEST_DB_URL, pool_pre_ping=True)
+    Base.metadata.drop_all(e)
     Base.metadata.create_all(e)
     yield e
     e.dispose()

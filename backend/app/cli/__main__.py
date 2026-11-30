@@ -3,8 +3,8 @@
 Used to create the first admin user without going through the auth UI.
 Same command can recover access if everyone is locked out.
 """
+from datetime import datetime, timezone
 import getpass
-import sys
 
 import typer
 from sqlalchemy.orm import Session
@@ -53,6 +53,7 @@ def create_admin(
             raise typer.Exit(1)
         if existing:
             existing.password_hash = hash_password(password)
+            existing.password_changed_at = datetime.now(timezone.utc).replace(tzinfo=None)
             existing.email = email or existing.email
             existing.role = "admin"
             existing.is_active = True

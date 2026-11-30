@@ -13,13 +13,11 @@ from app.utils.schemas import UTCModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from app.api._filters import like_escape
 from app.api.deps import current_user, request_context, verify_csrf
 from app.database import get_db
 from app.models import Asset, AssetCVEMatch, CVECache, User
 from app.schemas.common import Page, StatusResponse
 from app.services.audit_service import write_audit
-from app.services.config_service import config
 
 
 router = APIRouter(prefix="/api/matches", tags=["matches"])
@@ -54,12 +52,14 @@ class MatchUpdate(BaseModel):
 
 
 class BulkMatchUpdate(BaseModel):
-    ids: list[int]
+    ids: list[int] = Field(default_factory=list)
     status: str
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=5000)
+    all_matching: bool = False
+    filters: Optional[dict[str, str]] = None
 
 
-VALID_STATUSES = {"open", "wip", "mitigated", "false_positive", "accepted_risk"}
+VALID_STATUSES = {"open", "wip", "mitigated", "false_positive", "accepted_risk", "needs_review"}
 
 
 def _apply_q_filter(qry, q: Optional[str]):
@@ -71,13 +71,14 @@ def _apply_q_filter(qry, q: Optional[str]):
     """
     if not q:
         return qry
+    from app.api._filters import like_escape
     terms = [t.strip() for t in q.split(";") if t.strip()]
     conditions = []
     for t in terms:
         if t.lower().startswith("cve:"):
-            val = t[4:].strip()
+            val = like_escape(t[4:].strip())
             if val:
-                conditions.append(AssetCVEMatch.cve_id.ilike(f"%{like_escape(val)}%", escape="\\"))
+                conditions.append(AssetCVEMatch.cve_id.ilike(f"%{val}%", escape="\\"))
         else:
             esc = like_escape(t)
             conditions.append(or_(
@@ -107,14 +108,15 @@ _MATCH_SORT_COLS = {
 def list_matches(
     asset_id: Optional[int] = None,
     cve_id: Optional[str] = None,
-    q: Optional[str] = Query(default=None, max_length=300),
+    q: Optional[str] = Query(default=None, max_length=1000),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     severity: Optional[str] = None,
     kev_only: bool = False,
     new_only: bool = False,
     epss_min: Optional[float] = Query(default=None, ge=0.0, le=1.0),
-    published_after: Optional[int] = Query(default=None, ge=2000, le=2100),
+    published_year: Optional[int] = Query(default=None, ge=2000, le=2100),
     introduced_after: Optional[date] = Query(default=None),
+    detected_date: Optional[date] = Query(default=None),
     sort_by: Optional[str] = Query(default=None),
     sort_dir: Optional[str] = Query(default="desc"),
     page: int = Query(default=1, ge=1),
@@ -126,9 +128,14 @@ def list_matches(
         db.query(AssetCVEMatch, Asset, CVECache)
         .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
+        .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+        )
     )
     if asset_id is not None:
         qry = qry.filter(AssetCVEMatch.asset_id == asset_id)
+    else:
+        qry = qry.filter(Asset.status == "active")
     if cve_id:
         qry = qry.filter(AssetCVEMatch.cve_id == cve_id)
     qry = _apply_q_filter(qry, q)
@@ -139,14 +146,17 @@ def list_matches(
     if kev_only:
         qry = qry.filter(CVECache.is_kev.is_(True))
     if new_only:
-        window_hours = int(config.get("ui.new_match_window_hours", 168))
-        qry = qry.filter(AssetCVEMatch.detected_at >= datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=window_hours))
+        qry = qry.filter(AssetCVEMatch.detected_at >= datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24))
     if epss_min is not None:
         qry = qry.filter(CVECache.epss_score >= epss_min)
-    if published_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(published_after, 1, 1))
+    if published_year is not None:
+        from sqlalchemy import extract
+        qry = qry.filter(extract('year', CVECache.published_date) == published_year)
     if introduced_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(introduced_after.year, introduced_after.month, introduced_after.day))
+        qry = qry.filter(AssetCVEMatch.detected_at >= datetime(introduced_after.year, introduced_after.month, introduced_after.day))
+    if detected_date is not None:
+        day_start = datetime(detected_date.year, detected_date.month, detected_date.day)
+        qry = qry.filter(AssetCVEMatch.detected_at >= day_start, AssetCVEMatch.detected_at < day_start + timedelta(days=1))
 
     total = qry.count()
     sort_col = _MATCH_SORT_COLS.get(sort_by)
@@ -177,7 +187,14 @@ def list_matches(
 
 # ── Grouped-by-CVE endpoint ──────────────────────────────────────────────────
 
-_STATUS_PRIORITY = {"open": 0, "wip": 1, "accepted_risk": 2, "false_positive": 3, "mitigated": 4}
+_STATUS_PRIORITY = {
+    "open": 0,
+    "wip": 1,
+    "needs_review": 2,
+    "accepted_risk": 3,
+    "false_positive": 4,
+    "mitigated": 5,
+}
 
 
 class AssetRef(BaseModel):
@@ -212,14 +229,15 @@ class MatchStats(BaseModel):
 @router.get("/stats", response_model=MatchStats)
 def matches_stats(
     cve_id: Optional[str] = None,
-    q: Optional[str] = Query(default=None, max_length=300),
+    q: Optional[str] = Query(default=None, max_length=1000),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     severity: Optional[str] = None,
     kev_only: bool = False,
     new_only: bool = False,
     epss_min: Optional[float] = Query(default=None, ge=0.0, le=1.0),
-    published_after: Optional[int] = Query(default=None, ge=2000, le=2100),
+    published_year: Optional[int] = Query(default=None, ge=2000, le=2100),
     introduced_after: Optional[date] = Query(default=None),
+    detected_date: Optional[date] = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> MatchStats:
@@ -234,6 +252,10 @@ def matches_stats(
         db.query(AssetCVEMatch, Asset, CVECache)
         .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
+        .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+        )
     )
     if cve_id:
         qry = qry.filter(AssetCVEMatch.cve_id == cve_id)
@@ -245,10 +267,14 @@ def matches_stats(
     if kev_only:
         qry = qry.filter(CVECache.is_kev.is_(True))
     if new_only:
-        window_hours = int(config.get("ui.new_match_window_hours", 168))
-        threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=window_hours)
+        threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
         new_cve_ids = (
             db.query(AssetCVEMatch.cve_id)
+            .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+            .filter(
+                AssetCVEMatch.asset_version_history_id.is_(None),
+                Asset.status == "active",
+            )
             .group_by(AssetCVEMatch.cve_id)
             .having(func.max(AssetCVEMatch.detected_at) >= threshold)
             .subquery()
@@ -256,11 +282,15 @@ def matches_stats(
         qry = qry.filter(AssetCVEMatch.cve_id.in_(new_cve_ids))
     if epss_min is not None:
         qry = qry.filter(CVECache.epss_score >= epss_min)
-    if published_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(published_after, 1, 1))
+    if published_year is not None:
+        from sqlalchemy import extract
+        qry = qry.filter(extract('year', CVECache.published_date) == published_year)
     if introduced_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(
+        qry = qry.filter(AssetCVEMatch.detected_at >= datetime(
             introduced_after.year, introduced_after.month, introduced_after.day))
+    if detected_date is not None:
+        day_start = datetime(detected_date.year, detected_date.month, detected_date.day)
+        qry = qry.filter(AssetCVEMatch.detected_at >= day_start, AssetCVEMatch.detected_at < day_start + timedelta(days=1))
 
     rows = (
         qry.with_entities(
@@ -294,14 +324,15 @@ def matches_stats(
 @router.get("/by-cve", response_model=Page[GroupedMatchOut])
 def list_matches_by_cve(
     cve_id: Optional[str] = None,
-    q: Optional[str] = Query(default=None, max_length=300),
+    q: Optional[str] = Query(default=None, max_length=1000),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     severity: Optional[str] = None,
     kev_only: bool = False,
     new_only: bool = False,
     epss_min: Optional[float] = Query(default=None, ge=0.0, le=1.0),
-    published_after: Optional[int] = Query(default=None, ge=2000, le=2100),
+    published_year: Optional[int] = Query(default=None, ge=2000, le=2100),
     introduced_after: Optional[date] = Query(default=None),
+    detected_date: Optional[date] = Query(default=None),
     sort_by: Optional[str] = Query(default=None),
     sort_dir: Optional[str] = Query(default="desc"),
     page: int = Query(default=1, ge=1),
@@ -314,6 +345,10 @@ def list_matches_by_cve(
             db.query(AssetCVEMatch, Asset, CVECache)
             .join(Asset, Asset.id == AssetCVEMatch.asset_id)
             .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
+            .filter(
+                AssetCVEMatch.asset_version_history_id.is_(None),
+                Asset.status == "active",
+            )
         )
         if cve_id:
             qry = qry.filter(AssetCVEMatch.cve_id == cve_id)
@@ -325,14 +360,18 @@ def list_matches_by_cve(
         if kev_only:
             qry = qry.filter(CVECache.is_kev.is_(True))
         if new_only:
-            # Align with /api/matches semantics: a CVE is "new" if it has at
-            # least one match newer than the ui.new_match_window_hours cutoff.
-            # Using max(...) ensures the per-CVE grouped view returns the same
-            # set of CVEs that the per-match list view would.
-            window_hours = int(config.get("ui.new_match_window_hours", 168))
-            threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=window_hours)
+            # Align with /api/matches semantics: a CVE is "new (24h)" if it
+            # has at least one match newer than the threshold. Using max(...)
+            # ensures the per-CVE grouped view returns the same set of CVEs
+            # that the per-match list view would.
+            threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
             new_cve_ids = (
                 db.query(AssetCVEMatch.cve_id)
+                .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+                .filter(
+                    AssetCVEMatch.asset_version_history_id.is_(None),
+                    Asset.status == "active",
+                )
                 .group_by(AssetCVEMatch.cve_id)
                 .having(func.max(AssetCVEMatch.detected_at) >= threshold)
                 .subquery()
@@ -340,11 +379,15 @@ def list_matches_by_cve(
             qry = qry.filter(AssetCVEMatch.cve_id.in_(new_cve_ids))
         if epss_min is not None:
             qry = qry.filter(CVECache.epss_score >= epss_min)
-        if published_after is not None:
-            qry = qry.filter(CVECache.published_date >= datetime(published_after, 1, 1))
+        if published_year is not None:
+            from sqlalchemy import extract
+            qry = qry.filter(extract('year', CVECache.published_date) == published_year)
         if introduced_after is not None:
-            qry = qry.filter(CVECache.published_date >= datetime(
+            qry = qry.filter(AssetCVEMatch.detected_at >= datetime(
                 introduced_after.year, introduced_after.month, introduced_after.day))
+        if detected_date is not None:
+            day_start = datetime(detected_date.year, detected_date.month, detected_date.day)
+            qry = qry.filter(AssetCVEMatch.detected_at >= day_start, AssetCVEMatch.detected_at < day_start + timedelta(days=1))
         return qry
 
     # Count distinct CVEs
@@ -429,13 +472,17 @@ def list_matches_by_cve(
 
 @router.get("/all-ids")
 def all_match_ids(
-    q: Optional[str] = Query(default=None, max_length=300),
+    asset_id: Optional[int] = None,
+    cve_id: Optional[str] = None,
+    q: Optional[str] = Query(default=None, max_length=1000),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     severity: Optional[str] = None,
     kev_only: bool = False,
+    new_only: bool = False,
     epss_min: Optional[float] = Query(default=None, ge=0.0, le=1.0),
-    published_after: Optional[int] = Query(default=None, ge=2000, le=2100),
+    published_year: Optional[int] = Query(default=None, ge=2000, le=2100),
     introduced_after: Optional[date] = Query(default=None),
+    detected_date: Optional[date] = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> dict:
@@ -444,7 +491,15 @@ def all_match_ids(
         db.query(AssetCVEMatch.id)
         .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
+        .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+        )
     )
+    if asset_id is not None:
+        qry = qry.filter(AssetCVEMatch.asset_id == asset_id)
+    if cve_id:
+        qry = qry.filter(AssetCVEMatch.cve_id == cve_id)
     qry = _apply_q_filter(qry, q)
     if status_filter:
         qry = qry.filter(AssetCVEMatch.status == status_filter)
@@ -452,13 +507,31 @@ def all_match_ids(
         qry = qry.filter(CVECache.severity == severity.upper())
     if kev_only:
         qry = qry.filter(CVECache.is_kev.is_(True))
+    if new_only:
+        threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+        new_cve_ids = (
+            db.query(AssetCVEMatch.cve_id)
+            .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+            .filter(
+                AssetCVEMatch.asset_version_history_id.is_(None),
+                Asset.status == "active",
+            )
+            .group_by(AssetCVEMatch.cve_id)
+            .having(func.max(AssetCVEMatch.detected_at) >= threshold)
+            .subquery()
+        )
+        qry = qry.filter(AssetCVEMatch.cve_id.in_(new_cve_ids))
     if epss_min is not None:
         qry = qry.filter(CVECache.epss_score >= epss_min)
-    if published_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(published_after, 1, 1))
+    if published_year is not None:
+        from sqlalchemy import extract
+        qry = qry.filter(extract('year', CVECache.published_date) == published_year)
     if introduced_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(
+        qry = qry.filter(AssetCVEMatch.detected_at >= datetime(
             introduced_after.year, introduced_after.month, introduced_after.day))
+    if detected_date is not None:
+        day_start = datetime(detected_date.year, detected_date.month, detected_date.day)
+        qry = qry.filter(AssetCVEMatch.detected_at >= day_start, AssetCVEMatch.detected_at < day_start + timedelta(days=1))
     ids = [row[0] for row in qry.limit(100_000).all()]
     return {"ids": ids, "total": len(ids)}
 
@@ -466,16 +539,18 @@ def all_match_ids(
 # ── Export and bulk-update MUST come before /{match_id} ──────────────────────
 
 def _rows_to_csv(rows: list) -> StreamingResponse:
+    from app.api.export import cvss_access_label, sanitize_csv_cell
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["CVE ID", "Severity", "CVSS", "EPSS Score", "EPSS Percentile", "KEV",
+    w.writerow(["CVE ID", "Severity", "CVSS", "Access (Attacker x Creds)", "EPSS Score", "EPSS Percentile", "KEV",
                 "Description", "Asset", "Confidence", "Status", "Detected", "Mitigated", "Notes"])
     for m, a, c in rows:
         label = f"{a.product} {a.version_friendly}" + (f" @ {a.hostname}" if a.hostname else "")
-        w.writerow([
+        raw_row = [
             c.cve_id,
             c.severity or "",
-            c.cvss_v3_score or "",
+            c.cvss_v3_score if c.cvss_v3_score is not None else "",
+            cvss_access_label(c.cvss_v3_vector),
             round(float(c.epss_score), 4) if c.epss_score is not None else "",
             round(float(c.epss_percentile), 4) if c.epss_percentile is not None else "",
             "Yes" if c.is_kev else "No",
@@ -486,7 +561,8 @@ def _rows_to_csv(rows: list) -> StreamingResponse:
             m.detected_at.strftime("%Y-%m-%d %H:%M") if m.detected_at else "",
             m.mitigated_date.strftime("%Y-%m-%d") if m.mitigated_date else "",
             m.notes or "",
-        ])
+        ]
+        w.writerow([sanitize_csv_cell(cell) for cell in raw_row])
     out.seek(0)
     return StreamingResponse(
         io.BytesIO(out.getvalue().encode("utf-8-sig")),
@@ -498,13 +574,16 @@ def _rows_to_csv(rows: list) -> StreamingResponse:
 @router.get("/export")
 def export_matches(
     asset_id: Optional[int] = None,
-    q: Optional[str] = Query(default=None, max_length=300),
+    cve_id: Optional[str] = None,
+    q: Optional[str] = Query(default=None, max_length=1000),
     status_filter: Optional[str] = Query(default=None, alias="status"),
     severity: Optional[str] = None,
     kev_only: bool = False,
+    new_only: bool = False,
     epss_min: Optional[float] = Query(default=None, ge=0.0, le=1.0),
-    published_after: Optional[int] = Query(default=None, ge=2000, le=2100),
+    published_year: Optional[int] = Query(default=None, ge=2000, le=2100),
     introduced_after: Optional[date] = Query(default=None),
+    detected_date: Optional[date] = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ):
@@ -512,9 +591,16 @@ def export_matches(
         db.query(AssetCVEMatch, Asset, CVECache)
         .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
+        .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+        )
     )
     if asset_id is not None:
         qry = qry.filter(AssetCVEMatch.asset_id == asset_id)
+    else:
+        qry = qry.filter(Asset.status == "active")
+    if cve_id:
+        qry = qry.filter(AssetCVEMatch.cve_id == cve_id)
     qry = _apply_q_filter(qry, q)
     if status_filter:
         qry = qry.filter(AssetCVEMatch.status == status_filter)
@@ -522,13 +608,31 @@ def export_matches(
         qry = qry.filter(CVECache.severity == severity.upper())
     if kev_only:
         qry = qry.filter(CVECache.is_kev.is_(True))
+    if new_only:
+        threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+        new_cve_ids = (
+            db.query(AssetCVEMatch.cve_id)
+            .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+            .filter(
+                AssetCVEMatch.asset_version_history_id.is_(None),
+                Asset.status == "active",
+            )
+            .group_by(AssetCVEMatch.cve_id)
+            .having(func.max(AssetCVEMatch.detected_at) >= threshold)
+            .subquery()
+        )
+        qry = qry.filter(AssetCVEMatch.cve_id.in_(new_cve_ids))
     if epss_min is not None:
         qry = qry.filter(CVECache.epss_score >= epss_min)
-    if published_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(published_after, 1, 1))
+    if published_year is not None:
+        from sqlalchemy import extract
+        qry = qry.filter(extract('year', CVECache.published_date) == published_year)
     if introduced_after is not None:
-        qry = qry.filter(CVECache.published_date >= datetime(
+        qry = qry.filter(AssetCVEMatch.detected_at >= datetime(
             introduced_after.year, introduced_after.month, introduced_after.day))
+    if detected_date is not None:
+        day_start = datetime(detected_date.year, detected_date.month, detected_date.day)
+        qry = qry.filter(AssetCVEMatch.detected_at >= day_start, AssetCVEMatch.detected_at < day_start + timedelta(days=1))
     rows = qry.order_by(AssetCVEMatch.detected_at.desc()).limit(10000).all()
     return _rows_to_csv(rows)
 
@@ -566,7 +670,67 @@ def bulk_update_matches(
 ) -> StatusResponse:
     if payload.status not in VALID_STATUSES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Invalid status: {payload.status}")
-    if not payload.ids:
+
+    target_ids = list(payload.ids or [])
+    if payload.all_matching and payload.filters is not None:
+        flt = payload.filters
+        fq = (
+            db.query(AssetCVEMatch.id)
+            .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+            .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
+            .filter(
+                AssetCVEMatch.asset_version_history_id.is_(None),
+                Asset.status == "active",
+            )
+        )
+        fq = _apply_q_filter(fq, flt.get("q"))
+        if flt.get("status"):
+            fq = fq.filter(AssetCVEMatch.status == flt["status"])
+        if flt.get("severity"):
+            fq = fq.filter(CVECache.severity == flt["severity"].upper())
+        if flt.get("kev_only") == "true":
+            fq = fq.filter(CVECache.is_kev.is_(True))
+        if flt.get("new_only") == "true":
+            threshold = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+            new_cve_ids = (
+                db.query(AssetCVEMatch.cve_id)
+                .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+                .filter(
+                    AssetCVEMatch.asset_version_history_id.is_(None),
+                    Asset.status == "active",
+                )
+                .group_by(AssetCVEMatch.cve_id)
+                .having(func.max(AssetCVEMatch.detected_at) >= threshold)
+                .subquery()
+            )
+            fq = fq.filter(AssetCVEMatch.cve_id.in_(new_cve_ids))
+        if flt.get("epss_min"):
+            try:
+                fq = fq.filter(CVECache.epss_score >= float(flt["epss_min"]))
+            except ValueError:
+                pass
+        if flt.get("published_year"):
+            from sqlalchemy import extract
+            try:
+                fq = fq.filter(extract("year", CVECache.published_date) == int(flt["published_year"]))
+            except ValueError:
+                pass
+        if flt.get("introduced_after"):
+            try:
+                ia = date.fromisoformat(flt["introduced_after"])
+                fq = fq.filter(AssetCVEMatch.detected_at >= datetime(ia.year, ia.month, ia.day))
+            except ValueError:
+                pass
+        if flt.get("detected_date"):
+            try:
+                dd = date.fromisoformat(flt["detected_date"])
+                day_start = datetime(dd.year, dd.month, dd.day)
+                fq = fq.filter(AssetCVEMatch.detected_at >= day_start, AssetCVEMatch.detected_at < day_start + timedelta(days=1))
+            except ValueError:
+                pass
+        target_ids = [r[0] for r in fq.all()]
+
+    if not target_ids:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "No IDs provided")
     update_vals: dict = {"status": payload.status}
     if payload.notes is not None:
@@ -577,16 +741,27 @@ def bulk_update_matches(
     if payload.status == "mitigated":
         update_vals["mitigated_date"] = datetime.now(timezone.utc).replace(tzinfo=None)
         update_vals["mitigated_by"] = user.username
-    updated = (
-        db.query(AssetCVEMatch)
-        .filter(AssetCVEMatch.id.in_(payload.ids))
-        .update(update_vals, synchronize_session=False)
-    )
+    else:
+        update_vals["mitigated_date"] = None
+        update_vals["mitigated_by"] = None
+    updated = 0
+    for i in range(0, len(target_ids), 1000):
+        chunk = target_ids[i : i + 1000]
+        updated += (
+            db.query(AssetCVEMatch)
+            .filter(AssetCVEMatch.id.in_(chunk))
+            .update(update_vals, synchronize_session=False)
+        )
     ctx = request_context(request)
     write_audit(
         db, user_id=user.id, actor_username=user.username,
         action="match.bulk_update", resource_type="match", resource_id="bulk",
-        details={"ids": payload.ids[:50], "status": payload.status, "count": updated},
+        details={
+            "ids": target_ids[:50],
+            "all_matching": payload.all_matching,
+            "status": payload.status,
+            "count": updated,
+        },
         ip_address=ctx["ip"], user_agent=ctx["user_agent"],
     )
     db.commit()
@@ -618,6 +793,9 @@ def update_match(
         if payload.status == "mitigated":
             m.mitigated_date = datetime.now(timezone.utc).replace(tzinfo=None)
             m.mitigated_by = user.username
+        else:
+            m.mitigated_date = None
+            m.mitigated_by = None
     if payload.mitigation_method is not None:
         m.mitigation_method = payload.mitigation_method
     if payload.notes is not None:

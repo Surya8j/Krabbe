@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
-from app.models import CVECache, CVEAffectedProduct
+from app.models import CVECache, CVEAffectedProduct, CVEChangeLog
 from app.services.cve_ingest import mark_kev, upsert_cve
 
 
@@ -129,3 +129,81 @@ def test_mark_kev_empty_list(db):
     # preservation contract).
     count = mark_kev([], db)
     assert count == 0
+
+
+def test_upsert_cve_refreshes_session_and_avoids_spurious_changelog(db):
+    cve = _nvd_cve("CVE-2024-30001", score=8.0, severity="HIGH")
+    first_row = upsert_cve(cve, db)
+    db.flush()
+    assert float(first_row.cvss_v3_score) == 8.0
+    assert first_row.severity_changed_at is None
+
+    # Re-upserting identical CVE should not create any CVEChangeLog rows
+    second_row = upsert_cve(cve, db)
+    db.flush()
+    logs = db.query(CVEChangeLog).filter(CVEChangeLog.cve_id == "CVE-2024-30001").all()
+    assert logs == []
+
+    # Escalating HIGH -> CRITICAL sets severity_changed_at and returns fresh object
+    cve["metrics"]["cvssMetricV31"][0]["cvssData"]["baseScore"] = 9.8
+    cve["metrics"]["cvssMetricV31"][0]["cvssData"]["baseSeverity"] = "CRITICAL"
+    third_row = upsert_cve(cve, db)
+    db.flush()
+    assert third_row.severity == "CRITICAL"
+    assert float(third_row.cvss_v3_score) == 9.8
+    assert third_row.severity_changed_at is not None
+
+
+def test_cvss_v3_prefers_primary_metric(db):
+    cve = _nvd_cve("CVE-2024-30002")
+    cve["metrics"]["cvssMetricV31"] = [
+        {
+            "type": "Secondary",
+            "cvssData": {
+                "baseScore": 5.0,
+                "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N",
+                "baseSeverity": "MEDIUM",
+            },
+        },
+        {
+            "type": "Primary",
+            "cvssData": {
+                "baseScore": 9.8,
+                "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                "baseSeverity": "CRITICAL",
+            },
+        },
+    ]
+    row = upsert_cve(cve, db)
+    db.flush()
+    assert float(row.cvss_v3_score) == 9.8
+    assert row.severity == "CRITICAL"
+
+
+def test_cvss_v4_long_vector_exceeding_100_chars(db):
+    cve = _nvd_cve("CVE-2026-44939")
+    long_v4_vector = (
+        "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N/"
+        "E:X/CR:X/IR:X/AR:X/MAV:X/MAC:X/MAT:X/MPR:X/MUI:X/MVC:X/MVI:X/MVA:X/"
+        "MSC:X/MSI:X/MSA:X/S:X/AU:X/R:X/V:X/RE:X/U:X"
+    )
+    assert len(long_v4_vector) > 100
+    cve["metrics"] = {
+        "cvssMetricV40": [
+            {
+                "type": "Primary",
+                "cvssData": {
+                    "baseScore": 9.3,
+                    "vectorString": long_v4_vector,
+                    "baseSeverity": "CRITICAL",
+                },
+            }
+        ]
+    }
+    row = upsert_cve(cve, db)
+    db.flush()
+    assert row.cvss_v3_vector == long_v4_vector
+    assert float(row.cvss_v3_score) == 9.3
+    assert row.severity == "CRITICAL"
+
+

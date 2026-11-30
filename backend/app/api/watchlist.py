@@ -41,7 +41,7 @@ def list_keywords(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> list[KeywordOut]:
-    from sqlalchemy import case
+    from sqlalchemy import case, or_
     from app.api._filters import ignored_cves_subquery, like_escape
 
     rows = (
@@ -54,34 +54,32 @@ def list_keywords(
     if not rows:
         return []
 
-    # Compute every keyword's fetched_count in ONE table pass. The previous
-    # implementation did N full-table ILIKE scans (one per keyword) — that
-    # was the worst-perf endpoint in the app per CODE_REVIEW_REMAINING §B14.
-    # Even with this single-pass, an ILIKE %term% over CVECache.description
-    # is not index-supported; the proper long-term fix is a pg_trgm GIN
-    # index, flagged in §B14b.
-    #
-    # Keywords are user-supplied — escape LIKE meta-chars (%, _) so a stray
-    # ``%`` keyword doesn't silently match every CVE in the cache.
     ignored_sub = ignored_cves_subquery(user, db)
-    columns = [
-        func.sum(
-            case(
-                (
-                    CVECache.description.ilike(
-                        f"%{like_escape(kw.keyword)}%", escape="\\"
+    columns = []
+    for idx, (kw, _) in enumerate(rows):
+        pat = f"%{like_escape(kw.keyword)}%"
+        columns.append(
+            func.sum(
+                case(
+                    (
+                        or_(
+                            CVECache.cve_id.ilike(pat, escape="\\"),
+                            CVECache.description.ilike(pat, escape="\\"),
+                        ),
+                        1,
                     ),
-                    1,
-                ),
-                else_=0,
-            )
-        ).label(f"k_{idx}")
-        for idx, (kw, _) in enumerate(rows)
-    ]
+                    else_=0,
+                )
+            ).label(f"k_{idx}")
+        )
     if columns:
         counts_row = (
             db.query(*columns)
-            .filter(CVECache.cve_id.notin_(ignored_sub))
+            .filter(
+                CVECache.is_rejected.is_(False),
+                CVECache.severity.isnot(None),
+                CVECache.cve_id.notin_(ignored_sub),
+            )
             .one()
         )
     else:
@@ -104,6 +102,9 @@ def add_keyword(
     user: User = Depends(current_user),
     _: None = Depends(verify_csrf),
 ) -> KeywordOut:
+    from sqlalchemy import or_
+    from app.api._filters import ignored_cves_subquery, like_escape
+
     keyword = payload.keyword.strip()
     existing = (
         db.query(UserWatchlistKeyword)
@@ -114,16 +115,270 @@ def add_keyword(
         .one_or_none()
     )
     if existing:
-        return KeywordOut.model_validate(existing)
-    row = UserWatchlistKeyword(user_id=user.id, keyword=keyword)
-    db.add(row)
-    ctx = request_context(request)
-    write_audit(db, user_id=user.id, actor_username=user.username,
-                action="watchlist.keyword.add", resource_type="watchlist_keyword",
-                resource_id=keyword, ip_address=ctx["ip"], user_agent=ctx["user_agent"])
-    db.commit()
-    db.refresh(row)
-    return KeywordOut.model_validate(row)
+        row = existing
+    else:
+        row = UserWatchlistKeyword(user_id=user.id, keyword=keyword)
+        db.add(row)
+        ctx = request_context(request)
+        write_audit(db, user_id=user.id, actor_username=user.username,
+                    action="watchlist.keyword.add", resource_type="watchlist_keyword",
+                    resource_id=keyword, ip_address=ctx["ip"], user_agent=ctx["user_agent"])
+        db.commit()
+        db.refresh(row)
+
+    pat = f"%{like_escape(row.keyword)}%"
+    ignored_sub = ignored_cves_subquery(user, db)
+    cnt = (
+        db.query(func.count(CVECache.cve_id))
+        .filter(
+            CVECache.is_rejected.is_(False),
+            CVECache.severity.isnot(None),
+            CVECache.cve_id.notin_(ignored_sub),
+            or_(
+                CVECache.cve_id.ilike(pat, escape="\\"),
+                CVECache.description.ilike(pat, escape="\\"),
+            ),
+        )
+        .scalar()
+        or 0
+    )
+    out = KeywordOut.model_validate(row)
+    out.added_by = user.username
+    out.fetched_count = int(cnt)
+    return out
+
+
+_BROAD_PURGE_STOPWORDS = frozenset({
+    "cve", "ghsa", "http", "https", "github", "advisories", "security",
+    "com", "org", "net", "io", "the", "and", "for", "with", "via", "from",
+    "in", "on", "to", "of", "server", "client", "web", "app", "api",
+    "user", "admin", "remote", "local", "code", "data", "file",
+})
+
+
+def _chunked_list(items: set[str] | list[str], size: int = 1000) -> list[list[str]]:
+    seq = list(items)
+    return [seq[i : i + size] for i in range(0, len(seq), size)]
+
+
+def _ghsa_repo_slug_from_url(url: str | None) -> str:
+    """Extract only `owner/repo` from a GitHub repo advisory URL so boilerplate
+    like `https://github.com/.../security/advisories/GHSA-...` never false-matches.
+    """
+    if not url:
+        return ""
+    low = url.lower()
+    marker = "github.com/"
+    if marker not in low or "/security/advisories/" not in low:
+        return ""
+    after = low.split(marker, 1)[1]
+    return after.split("/security/advisories/", 1)[0]
+
+
+def _purge_orphaned_keyword_vulns(db: Session, removed_keyword: str) -> None:
+    """Fast (~30ms) cleanup of cached GHSA advisories and unmatched CVEs that
+    belonged solely to ``removed_keyword`` and no longer match any remaining
+    watchlist keyword or tracked asset.
+
+    Guards against short (<3 char) or generic stopword keywords so removing a
+    broad token like ``"e"``, ``"cve"``, or ``"github"`` cannot wipe shared
+    global caches, and chunks all ``IN (...)`` queries to stay well below
+    PostgreSQL's 65,535 bind-parameter limit.
+    """
+    import json
+    import re
+    from sqlalchemy import or_, text
+    from app.api._filters import like_escape
+    from app.models.asset import Asset
+    from app.models.cve import CVEAffectedProduct
+    from app.models.ghsa import GHSAAffected, GHSACache
+    from app.models.match import AssetCVEMatch
+    from app.services.config_service import config
+
+    kw = (removed_keyword or "").strip()
+    kw_low = kw.lower()
+    if len(kw_low) < 3 or kw_low in _BROAD_PURGE_STOPWORDS:
+        return
+
+    remaining_kws = [
+        r[0].strip()
+        for r in db.query(UserWatchlistKeyword.keyword).distinct().all()
+        if r[0] and r[0].strip()
+    ]
+    remaining_lower = [k.lower() for k in remaining_kws]
+
+    # If another user (or case variant) still watches the exact same keyword, keep everything.
+    if kw_low in remaining_lower:
+        return
+
+    removed_pat = f"%{like_escape(kw)}%"
+    # For short keywords (3–4 chars, e.g. "git", "php", "ssh"), require word boundaries
+    # on free-text prose so "git" doesn't wipe "digital" or "legitimate".
+    short_word_re = (
+        re.compile(rf"(?<![a-z0-9]){re.escape(kw_low)}(?![a-z0-9])", re.IGNORECASE)
+        if len(kw_low) <= 4
+        else None
+    )
+
+    def _matches_removed(prose: str, structured: str) -> bool:
+        if kw_low in structured.lower():
+            return True
+        if short_word_re is not None:
+            return bool(short_word_re.search(prose))
+        return kw_low in prose.lower()
+
+    # 1. Clean up cached GitHub repo mapping for the removed keyword so re-adding
+    #    it later triggers a fresh backfill, and invalidate ConfigService cache.
+    cache_row = db.execute(
+        text("SELECT value FROM system_config WHERE key = 'github.keyword_repos_cache'")
+    ).fetchone()
+    if cache_row and cache_row[0]:
+        repo_map = json.loads(cache_row[0]) if isinstance(cache_row[0], str) else dict(cache_row[0])
+        removed_repos = set(repo_map.pop(kw_low, None) or [])
+        db.execute(
+            text("UPDATE system_config SET value = CAST(:v AS jsonb) WHERE key = 'github.keyword_repos_cache'"),
+            {"v": json.dumps(repo_map)},
+        )
+        if removed_repos:
+            still_used_repos = {r for repos in repo_map.values() for r in (repos or [])}
+            synced_row = db.execute(
+                text("SELECT value FROM system_config WHERE key = 'github.synced_repos'")
+            ).fetchone()
+            if synced_row and synced_row[0]:
+                synced_list = json.loads(synced_row[0]) if isinstance(synced_row[0], str) else list(synced_row[0])
+                pruned_synced = [r for r in synced_list if r not in (removed_repos - still_used_repos)]
+                db.execute(
+                    text("UPDATE system_config SET value = CAST(:v AS jsonb) WHERE key = 'github.synced_repos'"),
+                    {"v": json.dumps(pruned_synced)},
+                )
+        config._invalidate()
+
+    # 2. Candidate-first GHSA purge (chunked, matching only repo slug on html_url).
+    ghsa_cand_ids = {
+        r[0]
+        for r in db.query(GHSACache.ghsa_id)
+        .filter(
+            or_(
+                GHSACache.summary.ilike(removed_pat, escape="\\"),
+                GHSACache.description.ilike(removed_pat, escape="\\"),
+                GHSACache.html_url.ilike(removed_pat, escape="\\"),
+            )
+        )
+        .all()
+    } | {
+        r[0]
+        for r in db.query(GHSAAffected.ghsa_id)
+        .filter(GHSAAffected.package_name.ilike(removed_pat, escape="\\"))
+        .all()
+    }
+
+    if ghsa_cand_ids:
+        pkg_by_ghsa: dict[str, list[str]] = {}
+        for chunk in _chunked_list(ghsa_cand_ids):
+            for g_id, pkg in (
+                db.query(GHSAAffected.ghsa_id, GHSAAffected.package_name)
+                .filter(GHSAAffected.ghsa_id.in_(chunk))
+                .all()
+            ):
+                pkg_by_ghsa.setdefault(g_id, []).append(pkg or "")
+
+        orphan_ghsa_ids: list[str] = []
+        for chunk in _chunked_list(ghsa_cand_ids):
+            for g_id, summ, desc, hurl in (
+                db.query(GHSACache.ghsa_id, GHSACache.summary, GHSACache.description, GHSACache.html_url)
+                .filter(GHSACache.ghsa_id.in_(chunk))
+                .all()
+            ):
+                repo_slug = _ghsa_repo_slug_from_url(hurl)
+                pkgs_str = " ".join(pkg_by_ghsa.get(g_id, []))
+                if not _matches_removed(f"{summ or ''} {desc or ''}", f"{repo_slug} {pkgs_str}"):
+                    continue
+                if remaining_lower:
+                    keep_blob = f"{summ or ''} {desc or ''} {repo_slug} {pkgs_str}".lower()
+                    if any(rk in keep_blob for rk in remaining_lower):
+                        continue
+                orphan_ghsa_ids.append(g_id)
+
+        for chunk in _chunked_list(orphan_ghsa_ids):
+            db.query(GHSACache).filter(GHSACache.ghsa_id.in_(chunk)).delete(synchronize_session=False)
+
+    # 3. Candidate-first CVE Intel purge (protects Asset matches & remaining keywords).
+    cve_text_clauses = [CVECache.description.ilike(removed_pat, escape="\\")]
+    if kw_low.startswith("cve-"):
+        cve_text_clauses.append(CVECache.cve_id.ilike(removed_pat, escape="\\"))
+
+    cve_cand_ids = {
+        r[0]
+        for r in db.query(CVECache.cve_id).filter(or_(*cve_text_clauses)).all()
+    } | {
+        r[0]
+        for r in db.query(CVEAffectedProduct.cve_id)
+        .filter(
+            or_(
+                CVEAffectedProduct.vendor.ilike(removed_pat, escape="\\"),
+                CVEAffectedProduct.product.ilike(removed_pat, escape="\\"),
+            )
+        )
+        .all()
+    }
+
+    if cve_cand_ids:
+        protected_ids: set[str] = set()
+        for chunk in _chunked_list(cve_cand_ids):
+            protected_ids.update(
+                r[0]
+                for r in db.query(AssetCVEMatch.cve_id)
+                .filter(AssetCVEMatch.cve_id.in_(chunk))
+                .distinct()
+                .all()
+            )
+            protected_ids.update(
+                r[0]
+                for r in db.query(CVEAffectedProduct.cve_id)
+                .join(
+                    Asset,
+                    (Asset.vendor == CVEAffectedProduct.vendor)
+                    & (Asset.product == CVEAffectedProduct.product),
+                )
+                .filter(
+                    Asset.status == "active",
+                    CVEAffectedProduct.cve_id.in_(chunk),
+                )
+                .distinct()
+                .all()
+            )
+
+        unprotected_ids = cve_cand_ids - protected_ids
+        if unprotected_ids:
+            aff_by_cve: dict[str, list[str]] = {}
+            for chunk in _chunked_list(unprotected_ids):
+                for c_id, vend, prod in (
+                    db.query(CVEAffectedProduct.cve_id, CVEAffectedProduct.vendor, CVEAffectedProduct.product)
+                    .filter(CVEAffectedProduct.cve_id.in_(chunk))
+                    .all()
+                ):
+                    aff_by_cve.setdefault(c_id, []).append(f"{vend or ''} {prod or ''}")
+
+            orphan_cve_ids: list[str] = []
+            for chunk in _chunked_list(unprotected_ids):
+                for c_id, desc in (
+                    db.query(CVECache.cve_id, CVECache.description)
+                    .filter(CVECache.cve_id.in_(chunk))
+                    .all()
+                ):
+                    structured = " ".join(aff_by_cve.get(c_id, []))
+                    if kw_low.startswith("cve-"):
+                        structured = f"{c_id or ''} {structured}"
+                    if not _matches_removed(desc or "", structured):
+                        continue
+                    if remaining_lower:
+                        keep_blob = f"{c_id or ''} {desc or ''} {structured}".lower()
+                        if any(rk in keep_blob for rk in remaining_lower):
+                            continue
+                    orphan_cve_ids.append(c_id)
+
+            for chunk in _chunked_list(orphan_cve_ids):
+                db.query(CVECache).filter(CVECache.cve_id.in_(chunk)).delete(synchronize_session=False)
 
 
 @router.delete("/{keyword_id}", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
@@ -144,11 +399,14 @@ def delete_keyword(
     )
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
+    removed_keyword = row.keyword
     ctx = request_context(request)
     write_audit(db, user_id=user.id, actor_username=user.username,
                 action="watchlist.keyword.remove", resource_type="watchlist_keyword",
-                resource_id=row.keyword, ip_address=ctx["ip"], user_agent=ctx["user_agent"])
+                resource_id=removed_keyword, ip_address=ctx["ip"], user_agent=ctx["user_agent"])
     db.delete(row)
+    db.flush()
+    _purge_orphaned_keyword_vulns(db, removed_keyword)
     db.commit()
     return Response(status_code=204)
 

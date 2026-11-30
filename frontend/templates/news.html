@@ -8,18 +8,27 @@
     <div class="page-header-sub">Search the full CVE cache. Add watchlist keywords to track software you care about.</div>
   </div>
   <div class="page-header-actions">
+    <button id="clear-filters-btn" class="btn btn-sm btn-outline-secondary d-none">Clear filters</button>
     <div class="form-check mb-0">
       <input type="checkbox" class="form-check-input" id="all-time-toggle">
       <label class="form-check-label text-xs" for="all-time-toggle">All time</label>
     </div>
-    <label class="text-muted text-xs mb-0">Since</label>
-    <input type="date" class="form-control form-control-sm" id="news-since" style="width:150px">
+    <label class="text-muted text-xs mb-0" for="news-since">Since</label>
+    <input type="date" class="form-control form-control-sm" id="news-since" min="2026-05-07" style="width:145px">
+    <div class="dropdown">
+      <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Columns</button>
+      <ul class="dropdown-menu col-toggle-menu" id="news-col-menu">
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="access" checked> Access</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="kev_epss" checked> KEV / EPSS</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="published" checked> Published</label></li>
+      </ul>
+    </div>
     <button class="btn btn-sm btn-outline-secondary" id="news-refresh-btn" title="Refresh">Refresh</button>
     <button class="btn btn-sm btn-outline-secondary" id="export-btn" title="Export current view as CSV">Export CSV</button>
   </div>
 </div>
 
-<!-- Watchlist card -->
+<!-- Watchlist card (shared with GitHub Advisories — same keywords) -->
 <div class="card mb-3">
   <div class="card-header d-flex justify-content-between align-items-center py-2 wl-card-header" id="wl-card-header" style="cursor:pointer;user-select:none">
     <span class="d-flex align-items-center gap-2">
@@ -36,107 +45,120 @@
     </span>
     <button class="btn btn-sm btn-outline-secondary py-0 px-2" id="wl-filter-btn">Filter by watchlist</button>
   </div>
-      <div class="card-body py-2 px-3" id="wl-card-body">
-        <div id="wl-tags" style="min-height:30px;margin-bottom:0.5rem"></div>
-        <div class="d-flex gap-1 align-items-center" id="wl-add-row">
-          <input class="form-control form-control-sm" id="wl-input" placeholder="e.g. linux kernel, openssl, log4j…" style="flex:1;min-width:140px;max-width:260px" autocomplete="off">
-          <button class="btn btn-sm btn-outline-primary px-2" id="wl-add-btn">Add</button>
-        </div>
-        <p class="text-muted text-xs mb-0 mt-1" id="wl-hint" style="min-height:2.4em">Add keywords — matched against CVE ID and description anywhere.</p>
-      </div>
+  <div class="card-body py-2 px-3" id="wl-card-body">
+    <div id="wl-tags" style="min-height:30px;margin-bottom:0.5rem"></div>
+    <div class="d-flex gap-1 align-items-center" id="wl-add-row">
+      <input class="form-control form-control-sm" id="wl-input" placeholder="e.g. linux kernel, openssl, log4j…" style="flex:1;min-width:140px;max-width:260px" autocomplete="off">
+      <button class="btn btn-sm btn-outline-primary px-2" id="wl-add-btn">Add</button>
     </div>
+    <p class="text-muted text-xs mb-0 mt-1" id="wl-hint" style="min-height:2.4em">Add keywords — matched against CVE ID and description anywhere. Shared with GitHub Advisories.</p>
+  </div>
+</div>
 
-    <!-- Filters: grouped left→right as [Search] · [Content] · [Time] · summary.
-         Vertical dividers carry the grouping visually so a glance at the bar
-         tells you "what kind of filter this is" without reading every label. -->
-    <div class="card mb-3 filter-bar-card">
-      <div class="card-body py-2">
-        <div class="d-flex align-items-end flex-wrap" style="gap:8px 12px">
-          <!-- Group 1: Search -->
-          <div class="filter-group" style="flex:1 1 280px;min-width:200px">
-            <div class="d-flex align-items-center gap-1 mb-1">
-              <label class="form-label mb-0">Search</label>
-              <span class="text-muted" style="font-size:var(--text-xs)">· live</span>
-            </div>
-            <input class="form-control form-control-sm" id="filter-q" placeholder="CVE ID or description… (use ; for multiple terms)">
-          </div>
+<!-- Filters: matches the grouped pattern — Search | Content filters | Time | summary -->
+<div class="card mb-3 filter-bar-card">
+  <div class="card-body py-2">
+    <div class="d-flex align-items-end flex-wrap" style="gap:8px 12px">
+      <!-- Group 1: Search -->
+      <div class="filter-group" style="flex:1 1 280px;min-width:200px">
+        <div class="d-flex align-items-center gap-1 mb-1">
+          <label class="form-label mb-0">Search</label>
+          <span class="text-muted" style="font-size:var(--text-xs)">· live</span>
+        </div>
+        <input class="form-control form-control-sm" id="filter-q" placeholder="CVE ID or description… (use ; for multiple terms)">
+      </div>
 
-          <span class="filter-bar-sep" aria-hidden="true"></span>
+      <span class="filter-bar-sep" aria-hidden="true"></span>
 
-          <!-- Group 2: Content filters (what kind of CVE) -->
-          <div class="filter-group">
-            <label class="form-label">Severity</label>
-            <select class="form-select form-select-sm" id="filter-severity" style="width:140px">
-              <option value="">All</option>
-              <option value="CRITICAL">Critical</option>
-              <option value="HIGH">High</option>
-              <option value="MEDIUM">Medium</option>
-              <option value="LOW">Low</option>
-            </select>
-          </div>
-          <div class="filter-group">
-            <label class="form-label mb-1">EPSS min %</label>
-            <input class="form-control form-control-sm" type="number" id="filter-epss" min="0" max="100" step="0.01" placeholder="e.g. 10" style="width:90px">
-          </div>
-          <div class="filter-group">
-            <label class="form-label d-block">&nbsp;</label>
-            <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="filter-kev">
-              <label class="form-check-label text-sm" for="filter-kev">KEV only</label>
-            </div>
-          </div>
-          <div class="filter-group">
-            <label class="form-label d-block">&nbsp;</label>
-            <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="filter-exclude-unknown" checked>
-              <label class="form-check-label text-sm" for="filter-exclude-unknown">Hide unscored</label>
-            </div>
-          </div>
-
-          <span class="filter-bar-sep" aria-hidden="true"></span>
-
-          <!-- Group 3: Time scope (when something happened) -->
-          <div class="filter-group">
-            <label class="form-label d-block">&nbsp;</label>
-            <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="filter-changed">
-              <label class="form-check-label text-sm" for="filter-changed">Changed (7d)</label>
-            </div>
-          </div>
-          <div class="filter-group">
-            <label class="form-label d-block">&nbsp;</label>
-            <div class="form-check mb-0">
-              <input class="form-check-input" type="checkbox" id="filter-new">
-              <label class="form-check-label text-sm" for="filter-new">New (24h)</label>
-            </div>
-          </div>
-
-          <div class="ms-auto" style="padding-bottom:6px">
-            <span class="text-muted text-xs" id="news-summary">—</span>
-          </div>
+      <!-- Group 2: Content filters -->
+      <div class="filter-group">
+        <label class="form-label">Severity</label>
+        <select class="form-select form-select-sm" id="filter-severity" style="width:130px">
+          <option value="">All</option>
+          <option value="CRITICAL">Critical</option>
+          <option value="HIGH">High</option>
+          <option value="MEDIUM">Medium</option>
+          <option value="LOW">Low</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label class="form-label mb-1">EPSS min %</label>
+        <input class="form-control form-control-sm" type="number" id="filter-epss" min="0" max="100" step="0.01" placeholder="e.g. 10" style="width:90px">
+      </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-kev">
+          <label class="form-check-label text-sm" for="filter-kev">KEV only</label>
         </div>
       </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-exclude-unknown" checked>
+          <label class="form-check-label text-sm" for="filter-exclude-unknown">Hide unscored</label>
+        </div>
+      </div>
+
+      <span class="filter-bar-sep" aria-hidden="true"></span>
+
+      <!-- Group 3: Time scope -->
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-changed">
+          <label class="form-check-label text-sm" for="filter-changed">Changed (7d)</label>
+        </div>
+      </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-new">
+          <label class="form-check-label text-sm" for="filter-new">New (24h)</label>
+        </div>
+      </div>
+
+      <div class="ms-auto" style="padding-bottom:6px">
+        <span class="text-muted text-xs" id="news-filter-count">—</span>
+      </div>
     </div>
+  </div>
+</div>
 
 <!-- Bulk ignore toolbar (visible only in watchlist mode) -->
 <div id="ignore-toolbar" class="d-none mb-2 d-flex align-items-center gap-2 flex-wrap">
-  <div class="form-check mb-0">
-    <input class="form-check-input" type="checkbox" id="select-all-cb">
-    <label class="form-check-label text-sm" for="select-all-cb">Select all</label>
-  </div>
   <span class="text-muted text-xs" id="selected-count">0 selected</span>
   <button class="btn btn-sm btn-outline-danger" id="bulk-ignore-btn" disabled>Ignore selected</button>
 </div>
 
-<!-- Feed -->
-<div id="news-feed">
-  <div class="text-center text-muted py-5">Loading…</div>
+<!-- Table -->
+<div class="card mb-3">
+  <div class="card-body p-0 overflow-x-auto">
+    <table class="table table-sm table-hover mb-0" id="news-table" style="table-layout:fixed;width:100%">
+      <thead class="table-light">
+        <tr>
+          <th style="width:36px" class="ignore-col d-none">
+            <input class="form-check-input" type="checkbox" id="select-all-cb" title="Select all on this page">
+          </th>
+          <th style="width:155px">CVE ID</th>
+          <th style="width:105px">Severity</th>
+          <th style="width:115px" data-col="access">Access</th>
+          <th style="width:115px" data-col="kev_epss">KEV / EPSS</th>
+          <th>Description</th>
+          <th style="width:100px" data-col="published">Published</th>
+          <th style="width:76px" class="ignore-col d-none text-end pe-3">Action</th>
+        </tr>
+      </thead>
+      <tbody id="news-tbody">
+        <tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="card-footer d-flex justify-content-between align-items-center">
+    <span class="text-muted text-xs" id="news-summary">—</span>
+    <nav><ul class="pagination pagination-sm mb-0" id="news-pagination"></ul></nav>
+  </div>
 </div>
-
-<!-- Pagination -->
-<nav class="d-flex justify-content-center mt-3">
-  <ul class="pagination pagination-sm" id="news-pagination"></ul>
-</nav>
 
 {% endblock %}
 {% block scripts %}

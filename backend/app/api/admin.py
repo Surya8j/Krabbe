@@ -1,10 +1,11 @@
 """Admin-only endpoints: users, settings, schedule, jobs, audit, taxonomy."""
 from __future__ import annotations
 
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+import pytz
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field
 from app.utils.schemas import UTCModel
 from sqlalchemy.orm import Session
@@ -36,7 +37,7 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    email: Optional[str] = None
+    email: Optional[str] = Field(default=None, max_length=100)
     role: Optional[str] = Field(default=None, pattern="^(superadmin|admin|analyst)$")
     is_active: Optional[bool] = None
 
@@ -127,6 +128,13 @@ def update_user(
         u.role = payload.role
     if payload.is_active is not None:
         u.is_active = payload.is_active
+    if payload.is_active is False or (payload.role and payload.role != before["role"]):
+        from app.models.session import UserSession
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.query(UserSession).filter(
+            UserSession.user_id == u.id,
+            UserSession.revoked_at.is_(None),
+        ).update({"revoked_at": now}, synchronize_session=False)
     after = {"role": u.role, "is_active": u.is_active, "email": u.email}
     write_audit(db, user_id=admin.id, actor_username=admin.username,
                 action="user.update", resource_type="user", resource_id=str(u.id),
@@ -160,6 +168,12 @@ def reset_password(
     u.must_change_password = True
     u.failed_login_count = 0
     u.locked_until = None
+    from app.models.session import UserSession
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.query(UserSession).filter(
+        UserSession.user_id == u.id,
+        UserSession.revoked_at.is_(None),
+    ).update({"revoked_at": now}, synchronize_session=False)
     write_audit(db, user_id=admin.id, actor_username=admin.username,
                 action="user.password_reset", resource_type="user",
                 resource_id=str(u.id),
@@ -167,6 +181,58 @@ def reset_password(
     db.commit()
     db.refresh(u)
     return UserCreateResponse(user=UserOut.model_validate(u), temp_password=temp_pw)
+
+
+@router.delete("/users/{user_id}", response_model=StatusResponse,
+               dependencies=[Depends(verify_csrf)])
+def delete_user(
+    user_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(current_admin),
+) -> StatusResponse:
+    from sqlalchemy import text
+    from app.models.session import UserSession
+    from app.models.watchlist import UserIgnoredCVE, UserWatchlistKeyword
+
+    ctx = request_context(request)
+    u = db.query(User).filter(User.id == user_id).one_or_none()
+    if u is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    if u.id == admin.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot delete your own account")
+    if u.role == "superadmin" or u.username == "surya":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot delete a superadmin account")
+    if u.role == "admin" and admin.role != "superadmin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only superadmin can delete admin accounts")
+
+    deleted_id = u.id
+    deleted_username = u.username
+    deleted_role = u.role
+    deleted_email = u.email
+
+    # Detach audit_log references (preserving append-only audit trail) and remove owned rows
+    db.query(AuditLog).filter(AuditLog.user_id == deleted_id).update(
+        {"user_id": None}, synchronize_session=False
+    )
+    db.query(UserSession).filter(UserSession.user_id == deleted_id).delete(synchronize_session=False)
+    db.query(UserIgnoredCVE).filter(UserIgnoredCVE.user_id == deleted_id).delete(synchronize_session=False)
+    db.query(UserWatchlistKeyword).filter(UserWatchlistKeyword.user_id == deleted_id).delete(synchronize_session=False)
+
+    db.delete(u)
+    write_audit(
+        db,
+        user_id=admin.id,
+        actor_username=admin.username,
+        action="user.delete",
+        resource_type="user",
+        resource_id=str(deleted_id),
+        details={"username": deleted_username, "role": deleted_role, "email": deleted_email},
+        ip_address=ctx["ip"],
+        user_agent=ctx["user_agent"],
+    )
+    db.commit()
+    return StatusResponse(status="ok", message=f"User '{deleted_username}' removed")
 
 
 # ----- settings (system_config) -----
@@ -191,12 +257,27 @@ def update_setting(
     admin: User = Depends(current_admin),
 ) -> StatusResponse:
     ctx = request_context(request)
+    val = payload.value
+    if key == "app.logo":
+        if not isinstance(val, str):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Logo must be a string")
+        val = val.strip() or "/static/favicon.svg"
+        if not (val.startswith("/static/") or val.startswith("data:image/")):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Logo must be an uploaded image (data:image/...) or a /static/... path",
+            )
     try:
-        diff = config.set(key, payload.value, admin.username, db)
+        diff = config.set(key, val, admin.username, db)
     except KeyError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Setting not found")
     except ValueError as e:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
+    if key == "app.logo":
+        diff = {
+            k: (f"<data URI ({len(v)} chars)>" if isinstance(v, str) and v.startswith("data:") else v)
+            for k, v in diff.items()
+        }
     write_audit(db, user_id=admin.id, actor_username=admin.username,
                 action="config.update", resource_type="config", resource_id=key,
                 details=diff,
@@ -213,7 +294,7 @@ class ScheduleUpdate(BaseModel):
     schedule_type: str = Field(pattern="^(daily|interval)$")
     daily_time: Optional[str] = None  # "HH:MM" or "HH:MM:SS"
     interval_minutes: Optional[int] = Field(default=None, ge=1, le=43200)
-    timezone: Optional[str] = None
+    timezone: Optional[str] = Field(default=None, max_length=50)
 
 
 class ScheduleOut(UTCModel):
@@ -271,10 +352,10 @@ def update_schedule(
         if not payload.daily_time:
             raise HTTPException(400, "daily_time required for schedule_type=daily")
         parts = payload.daily_time.split(":")
-        if len(parts) < 2:
+        if len(parts) not in (2, 3):
             raise HTTPException(400, "daily_time must be HH:MM or HH:MM:SS")
         try:
-            h = int(parts[0]); m = int(parts[1]); s = int(parts[2]) if len(parts) > 2 else 0
+            h = int(parts[0]); m = int(parts[1]); s = int(parts[2]) if len(parts) == 3 else 0
         except (ValueError, IndexError):
             raise HTTPException(400, "daily_time has invalid format")
         if not (0 <= h <= 23 and 0 <= m <= 59 and 0 <= s <= 59):
@@ -286,7 +367,13 @@ def update_schedule(
             raise HTTPException(400, "interval_minutes required for schedule_type=interval")
         row.interval_minutes = payload.interval_minutes
         row.daily_time = None
-    row.timezone = payload.timezone or row.timezone
+    if payload.timezone:
+        tz_clean = payload.timezone.strip()
+        try:
+            pytz.timezone(tz_clean)
+        except pytz.UnknownTimeZoneError:
+            raise HTTPException(400, f"Unknown IANA timezone: {tz_clean!r}")
+        row.timezone = tz_clean
     row.last_modified_by = admin.username
     after = {
         "enabled": row.enabled, "schedule_type": row.schedule_type,
@@ -315,7 +402,9 @@ class JobRunOut(UTCModel):
     items_processed: Optional[int]
     progress_message: Optional[str]
     error_message: Optional[str]
-    parent_run_id: Optional[int]
+    details: Optional[dict] = None
+    parent_run_id: Optional[int] = None
+    children: list["JobRunOut"] = Field(default_factory=list)
 
 
 @router.get("/jobs", response_model=Page[JobRunOut])
@@ -330,6 +419,9 @@ def list_jobs(
     qry = db.query(JobRun)
     if job_name:
         qry = qry.filter(JobRun.job_name == job_name)
+    else:
+        # Top-level view groups child steps beneath their manual_scan parent
+        qry = qry.filter(JobRun.parent_run_id.is_(None))
     if status_filter:
         qry = qry.filter(JobRun.status == status_filter)
     total = qry.count()
@@ -337,8 +429,24 @@ def list_jobs(
         qry.order_by(JobRun.started_at.desc())
         .offset((page - 1) * page_size).limit(page_size).all()
     )
+    items = [JobRunOut.model_validate(r) for r in rows]
+    parent_ids = [r.id for r in rows if r.job_name == "manual_scan"]
+    if parent_ids:
+        child_rows = (
+            db.query(JobRun)
+            .filter(JobRun.parent_run_id.in_(parent_ids))
+            .order_by(JobRun.started_at.asc())
+            .all()
+        )
+        by_parent: dict[int, list[JobRunOut]] = {}
+        for cr in child_rows:
+            if cr.parent_run_id is not None:
+                by_parent.setdefault(cr.parent_run_id, []).append(JobRunOut.model_validate(cr))
+        for item in items:
+            if item.id in by_parent:
+                item.children = by_parent[item.id]
     return Page[JobRunOut](
-        items=[JobRunOut.model_validate(r) for r in rows],
+        items=items,
         total=total, page=page, page_size=page_size,
     )
 
@@ -418,10 +526,10 @@ class TaxonomyValueIn(BaseModel):
 @router.put("/taxonomy/{name}/{code}", response_model=StatusResponse,
             dependencies=[Depends(verify_csrf)])
 def upsert_taxonomy(
-    name: str,
-    code: str,
     payload: TaxonomyValueIn,
     request: Request,
+    name: str = Path(..., min_length=1, max_length=50),
+    code: str = Path(..., min_length=1, max_length=50),
     db: Session = Depends(get_db),
     admin: User = Depends(current_admin),
 ) -> StatusResponse:

@@ -15,17 +15,12 @@ from sqlalchemy.orm import Session
 from app.models import CPELookup
 
 
-_CPE_PARTS_RE = re.compile(
-    r"^cpe:2\.3:[aoh]:([^:]+):([^:]+)(?::|$)"
-)
-
-
 def parse_cpe_prefix(cpe: str) -> tuple[str, str] | None:
     """Extract (vendor, product) from a full or prefix CPE string."""
-    m = _CPE_PARTS_RE.match(cpe)
-    if not m:
+    parts = re.split(r"(?<!\\):", cpe)
+    if len(parts) < 5 or parts[0].lower() != "cpe" or parts[1] != "2.3":
         return None
-    return m.group(1), m.group(2)
+    return parts[3].lower(), parts[4].lower()
 
 
 # CPE 2.3 spec disallows ANY, NA, and unescaped meta-chars in field values.
@@ -46,10 +41,10 @@ def is_safe_cpe_component(value: str) -> bool:
 
 def cpe_prefix_from_full(cpe: str) -> str | None:
     """Drop everything after the product field. cpe:2.3:a:apache:http_server:2.4.49:* → cpe:2.3:a:apache:http_server"""
-    parts = cpe.split(":")
-    if len(parts) < 5 or parts[0] != "cpe" or parts[1] != "2.3":
+    parts = re.split(r"(?<!\\):", cpe)
+    if len(parts) < 5 or parts[0].lower() != "cpe" or parts[1] != "2.3":
         return None
-    return ":".join(parts[:5])
+    return ":".join(parts[:5]).lower()
 
 
 def build_full_cpe(cpe_prefix: str, version_nvd: str) -> str:
@@ -58,6 +53,27 @@ def build_full_cpe(cpe_prefix: str, version_nvd: str) -> str:
     rest = ":".join(["*"] * 6)  # update:edition:language:sw_edition:target_sw:target_hw
     return f"{base}:{version_nvd}:*:{rest}"
 
+
+def get_cpe_part_for_asset(db: Session, asset) -> str:
+    """Determine the CPE part (a/o/h) for an asset. 
+    Prefers existing cpe_string part, then CPELookup, then asset_type_code, defaulting to 'a'."""
+    if asset.cpe_string:
+        parts = asset.cpe_string.split(":")
+        if len(parts) >= 3 and parts[2] in ("a", "o", "h"):
+            return parts[2]
+
+    lookup = lookup_exact(asset.vendor, asset.product, db)
+    if lookup and lookup.cpe_prefix:
+        parts = lookup.cpe_prefix.split(":")
+        if len(parts) >= 3 and parts[2] in ("a", "o", "h"):
+            return parts[2]
+
+    code = (asset.asset_type_code or "").lower()
+    if code in ("os", "operating_system"):
+        return "o"
+    if code in ("hardware", "device", "appliance"):
+        return "h"
+    return "a"
 
 def lookup_exact(vendor: str, product: str, db: Session) -> CPELookup | None:
     return (

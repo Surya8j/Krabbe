@@ -5,6 +5,22 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import bcrypt
+
+# Compatibility patch: Passlib 1.7.4 expects bcrypt.__about__.__version__ and
+# triggers ValueError in detect_wrap_bug when bcrypt >= 4.1.0 rejects >72 byte inputs.
+if hasattr(bcrypt, "hashpw"):
+    _orig_hashpw = bcrypt.hashpw
+    def _safe_hashpw(password, salt):
+        if isinstance(password, (bytes, bytearray)) and len(password) > 72:
+            password = password[:72]
+        return _orig_hashpw(password, salt)
+    bcrypt.hashpw = _safe_hashpw
+if not hasattr(bcrypt, "__about__") and hasattr(bcrypt, "__version__"):
+    class _About:
+        __version__ = bcrypt.__version__
+    bcrypt.__about__ = _About()
+
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session

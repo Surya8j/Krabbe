@@ -18,7 +18,7 @@ class GHSACache(Base):
     description: Mapped[Optional[str]] = mapped_column(Text)
     severity: Mapped[Optional[str]] = mapped_column(String(10))
     cvss_score: Mapped[Optional[Decimal]] = mapped_column(Numeric(4, 1))
-    cvss_vector: Mapped[Optional[str]] = mapped_column(String(100))
+    cvss_vector: Mapped[Optional[str]] = mapped_column(String(255))
     published_at: Mapped[Optional[datetime]] = mapped_column(TIMESTAMP(timezone=False))
     updated_at: Mapped[Optional[datetime]] = mapped_column(TIMESTAMP(timezone=False))
     html_url: Mapped[Optional[str]] = mapped_column(String(200))

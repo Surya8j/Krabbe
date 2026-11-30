@@ -20,27 +20,11 @@
       options.headers["Content-Type"] = options.headers["Content-Type"] || "application/json";
     }
     const method = (options.method || "GET").toUpperCase();
-    const idempotent = ["GET", "HEAD", "OPTIONS"].includes(method);
-    if (!idempotent) {
+    if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
       const csrf = getCookie("cve_csrf");
       if (csrf) options.headers["X-CSRF-Token"] = csrf;
     }
-    let res;
-    try {
-      res = await fetch(url, options);
-    } catch (e) {
-      // Network-layer failure (fetch throws TypeError). In dev, uvicorn
-      // --reload restarts drop in-flight connections mid-request; retrying
-      // once after a short delay lets the concurrent-Promise.all dashboard
-      // load survive that gap. Only retry idempotent methods so we don't
-      // risk double-writing on a POST that already reached the server.
-      if (e instanceof TypeError && idempotent) {
-        await new Promise(r => setTimeout(r, 400));
-        res = await fetch(url, options);
-      } else {
-        throw e;
-      }
-    }
+    const res = await fetch(url, options);
     if (res.status === 401) {
       if (!window._authRedirecting) {
         window._authRedirecting = true;
@@ -52,24 +36,70 @@
     return res;
   };
 
+  function _getToastStack() {
+    let stack = document.getElementById("toast-stack");
+    if (!stack) {
+      stack = document.createElement("div");
+      stack.id = "toast-stack";
+      stack.style.cssText =
+        "position:fixed;top:1rem;right:1rem;z-index:1095;display:flex;" +
+        "flex-direction:column;gap:0.5rem;pointer-events:none;" +
+        "max-width:min(420px,calc(100vw - 2rem))";
+      document.body.appendChild(stack);
+    }
+    return stack;
+  }
+
   window.toast = function (message, variant, duration, isHtml) {
     variant = variant || "info";
     duration = duration || 4500;
     const wrap = document.createElement("div");
-    wrap.className = "position-fixed top-0 end-0 p-3";
-    wrap.style.zIndex = "1080";
+    wrap.style.pointerEvents = "auto";
     wrap.innerHTML =
       '<div class="toast align-items-center text-bg-' + variant + ' border-0 show" role="alert">' +
-      '  <div class="d-flex">' +
-      '    <div class="toast-body"></div>' +
-      '    <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>' +
+      '  <div class="d-flex align-items-center">' +
+      '    <div class="toast-body flex-fill"></div>' +
+      '    <button type="button" class="btn-close btn-close-white me-2 m-auto" aria-label="Close"></button>' +
       "  </div>" +
       "</div>";
     const body = wrap.querySelector(".toast-body");
     if (isHtml) body.innerHTML = message;
     else body.textContent = message;
-    document.body.appendChild(wrap);
+    const closeBtn = wrap.querySelector(".btn-close");
+    if (closeBtn) closeBtn.addEventListener("click", () => wrap.remove());
+    _getToastStack().appendChild(wrap);
     setTimeout(() => wrap.remove(), duration);
+  };
+
+  window.formatApiError = function (data, defaultMsg) {
+    const fallback = defaultMsg || "Request failed";
+    if (!data || data.detail == null) return fallback;
+    const d = data.detail;
+    if (typeof d === "string") return d;
+    if (Array.isArray(d)) {
+      return d.map(item => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const loc = Array.isArray(item.loc) ? item.loc.filter(x => x !== "body").join(".") : "";
+          return (loc ? loc + ": " : "") + (item.msg || JSON.stringify(item));
+        }
+        return String(item);
+      }).join("; ") || fallback;
+    }
+    if (typeof d === "object" && d.msg) return String(d.msg);
+    return JSON.stringify(d);
+  };
+
+  window.apiErrorToast = async function (res, defaultMsg) {
+    let msg = defaultMsg;
+    try {
+      const text = await res.text();
+      if (text) {
+        const data = JSON.parse(text);
+        msg = window.formatApiError(data, defaultMsg);
+      }
+    } catch (e) {}
+    window.toast(msg, "danger");
   };
 
   // Toast variant with an inline action button (used for "Undo" affordances).
@@ -79,8 +109,7 @@
     const variant = opts.variant || "info";
     const duration = opts.duration || 7000;
     const wrap = document.createElement("div");
-    wrap.className = "position-fixed top-0 end-0 p-3";
-    wrap.style.zIndex = "1080";
+    wrap.style.pointerEvents = "auto";
     const toastEl = document.createElement("div");
     toastEl.className = "toast align-items-center text-bg-" + variant + " border-0 show";
     toastEl.setAttribute("role", "alert");
@@ -103,23 +132,30 @@
     const close = document.createElement("button");
     close.type = "button";
     close.className = "btn-close btn-close-white me-2 m-auto";
-    close.setAttribute("data-bs-dismiss", "toast");
+    close.setAttribute("aria-label", "Close");
     close.addEventListener("click", () => wrap.remove());
     flex.appendChild(close);
     toastEl.appendChild(flex);
     wrap.appendChild(toastEl);
-    document.body.appendChild(wrap);
+    _getToastStack().appendChild(wrap);
     setTimeout(() => wrap.remove(), duration);
+  };
+
+  window.parseUtc = function (iso) {
+    if (!iso) return null;
+    // Already has a timezone (Z or +hh:mm or -hh:mm)
+    if (iso.endsWith('Z') || /[+-]\d{2}:\d{2}$/.test(iso)) return new Date(iso);
+    return new Date(iso + 'Z');
   };
 
   window.formatDate = function (iso) {
     if (!iso) return "—";
-    return new Date(iso).toLocaleString();
+    return window.parseUtc(iso).toLocaleString();
   };
 
   window.formatRelativeTime = function (iso) {
     if (!iso) return "—";
-    const ms = Date.now() - new Date(iso).getTime();
+    const ms = Date.now() - window.parseUtc(iso).getTime();
     const s = Math.round(ms / 1000);
     if (s < 60) return s + "s ago";
     if (s < 3600) return Math.round(s / 60) + "m ago";
@@ -128,8 +164,9 @@
   };
 
   window.severityBadge = function (sev) {
-    const s = sev || "UNKNOWN";
-    return '<span class="badge severity-' + s + '">' + s + "</span>";
+    const s = String(sev || "UNKNOWN");
+    const cls = s.replace(/[^A-Za-z0-9_-]/g, "");
+    return '<span class="badge severity-' + cls + '">' + escapeHtml(s) + "</span>";
   };
 
   // Auto-attach show/hide toggles to every `<div class="pw-toggle-wrap">`
@@ -462,13 +499,45 @@
   };
 
   window.cvssAccessLabel = function (vector) {
-    if (!vector) return null;
-    const av = (vector.match(/AV:([NALP])/) || [])[1];
-    const pr = (vector.match(/PR:([NLH])/) || [])[1];
+    if (!vector || typeof vector !== "string") return null;
+    const av = (vector.match(/AV:([NALP])/i) || [])[1];
+    const pr = (vector.match(/PR:([NLH])/i) || [])[1];
     if (!av || !pr) return null;
+    const avKey = av.toUpperCase();
+    const prKey = pr.toUpperCase();
     const avMap = { N: "remote", A: "adjacent", L: "local", P: "physical" };
     const prMap = { N: "anon", L: "user", H: "sudo" };
-    return (avMap[av] || av) + "." + (prMap[pr] || pr);
+    return (avMap[avKey] || avKey) + "." + (prMap[prKey] || prKey);
+  };
+
+  window.cvssAccessTier = function (label) {
+    if (!label) return 0;
+    if (label === "remote.anon") return 1;
+    if (label === "remote.user" || label === "adjacent.anon") return 2;
+    if (
+      label === "remote.sudo" ||
+      label === "adjacent.user" ||
+      label === "local.anon" ||
+      label === "local.user"
+    ) return 3;
+    return 4;
+  };
+
+  window.cvssAccessBadgeNode = function (vector) {
+    const label = window.cvssAccessLabel(vector);
+    if (!label) return null;
+    const tier = window.cvssAccessTier(label);
+    const span = document.createElement("span");
+    span.className = "access-pill tier-" + tier;
+    span.textContent = label;
+    return span;
+  };
+
+  window.cvssAccessBadgeHtml = function (vector) {
+    const label = window.cvssAccessLabel(vector);
+    if (!label) return "";
+    const tier = window.cvssAccessTier(label);
+    return '<span class="access-pill tier-' + tier + '">' + escapeHtml(label) + "</span>";
   };
 
   // IST clock — synced to server time on page load, then ticks locally.
@@ -478,6 +547,7 @@
     let _offset = 0; // ms difference: server - client
 
     function tick() {
+      if (document.hidden) return;
       const now = new Date(Date.now() + _offset);
       el.textContent = now.toLocaleString("en-IN", {
         timeZone: "Asia/Kolkata",
@@ -488,7 +558,7 @@
     }
 
     fetch("/api/server-time").then(r => r.json()).then(d => {
-      _offset = new Date(d.iso).getTime() - Date.now();
+      _offset = window.parseUtc(d.iso).getTime() - Date.now();
     }).catch(() => {}).finally(() => {
       tick();
       setInterval(tick, 1000);
@@ -575,6 +645,7 @@
       }
     }
     if (e.statusText) {
+      e.statusText.classList.remove("d-none");
       const text = (prefix || "") + (parsed.text || "Scanning…");
       if (e.statusText.textContent !== text) {
         e.statusText.textContent = text;
@@ -617,6 +688,7 @@
     if (_scanPollHandle) clearInterval(_scanPollHandle);
     let attempts = 0;
     _scanPollHandle = setInterval(async () => {
+      if (document.hidden) return;
       attempts++;
       if (attempts > 600) { clearInterval(_scanPollHandle); _scanPollHandle = null; return; }
       const r = await window.api("/api/jobs/latest?job_name=" + _pollJobName);
@@ -627,7 +699,7 @@
       // If this result is from a previous completed run (before we triggered),
       // keep waiting — the new run hasn't started yet.
       if (j.status !== "running" && _scanTriggerTime) {
-        const jobAge = _scanTriggerTime - new Date(j.started_at).getTime();
+        const jobAge = _scanTriggerTime - window.parseUtc(j.started_at).getTime();
         if (jobAge > 10000) return;
       }
 
@@ -669,7 +741,7 @@
             if (newK > 0) parts.push(`${newK} new KEV`);
             if (parts.length) msg = parts.join(" · ");
             else if (newV === 0 && newI === 0 && newE === 0 && newK === 0) msg = "Scan complete — no new findings";
-            toast(msg, "success", 5000);
+            toast(msg, "success", 5000, parts.length > 0);
           } else {
             toast("Scan " + j.status, "danger");
           }
@@ -700,7 +772,7 @@
       return;
     }
     if (!res.ok) {
-      toast("Failed to queue scan", "danger");
+      await window.apiErrorToast(res, "Failed to queue scan");
       _scanSetIdle("Scan Now");
       return;
     }
@@ -710,7 +782,7 @@
   async function _cancelScan() {
     if (!confirm("Cancel the running scan? In-flight requests will finish in the background.")) return;
     const r = await window.api("/api/jobs/cancel?job_name=manual_scan", { method: "POST" });
-    if (!r.ok) { toast("Cancel failed", "danger"); return; }
+    if (!r.ok) { await window.apiErrorToast(r, "Cancel failed"); return; }
     const j = await r.json();
     toast(j.note || "Cancelled", "success");
     if (_scanPollHandle) { clearInterval(_scanPollHandle); _scanPollHandle = null; }
@@ -765,44 +837,28 @@
   }
   window.escapeHtml = escapeHtml;
 
-  // Safe-by-default HTML template tag: every interpolated value is
-  // escaped unless it was produced by raw()/html() itself, so building
-  // markup this way can't reproduce the "forgot to call escapeHtml"
-  // class of bug. Assigning the result to .innerHTML works directly —
-  // the DOM setter stringifies via toString().
-  function SafeHtml(s) { this.value = s; }
-  SafeHtml.prototype.toString = function () { return this.value; };
-  function raw(s) { return new SafeHtml(s == null ? "" : String(s)); }
-  function html(strings, ...values) {
-    let out = strings[0];
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i];
-      let piece;
-      if (Array.isArray(v)) {
-        piece = v.map(x => x instanceof SafeHtml ? x.value : escapeHtml(x)).join("");
-      } else if (v instanceof SafeHtml) {
-        piece = v.value;
-      } else {
-        piece = escapeHtml(v);
-      }
-      out += piece + strings[i + 1];
-    }
-    return raw(out);
-  }
-  window.raw = raw;
-  window.html = html;
-
-  // Bootstrap Tooltip initialiser — replaces native browser title tooltips
-  // with styled, properly z-indexed popups. Safe to call repeatedly.
+  // Tooltip helper — delegates to oat.css's pure-CSS [data-tooltip] instead of
+  // Bootstrap JS Tooltip so table re-renders never leak orphaned .tooltip popups
+  // and oat.min.js + Bootstrap don't race over [title] attributes.
   window.initTooltips = function(root) {
-    (root || document).querySelectorAll('[title]:not([data-bs-original-title])').forEach(el => {
-      if (bootstrap.Tooltip.getInstance(el)) return;
-      new bootstrap.Tooltip(el, { trigger: 'hover', delay: { show: 250, hide: 50 } });
+    (root || document).querySelectorAll("[title]").forEach(el => {
+      // Leave long multi-line table cell hover text as native browser title
+      if (el.tagName === "TD" || el.tagName === "SPAN" && (el.getAttribute("title") || "").length > 160) {
+        return;
+      }
+      const txt = el.getAttribute("title");
+      if (txt) {
+        el.setAttribute("data-tooltip", txt);
+        if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label", txt);
+        if (el.closest("#toolbar") && !el.hasAttribute("data-tooltip-placement")) {
+          el.setAttribute("data-tooltip-placement", "bottom");
+        }
+      }
+      el.removeAttribute("title");
     });
   };
-  // Auto-init on dynamically rendered content (table rows, cards, etc.)
-  new MutationObserver(() => window.initTooltips(document.body))
-    .observe(document.body, { childList: true, subtree: true });
+
+  let _cveDetailSeq = 0;
 
   /**
    * Open a modal with full detail for a CVE.
@@ -813,12 +869,13 @@
     const bodyEl = document.getElementById("cve-detail-body");
     const nvdLink = document.getElementById("cve-detail-nvd-link");
     if (!titleEl || !bodyEl) return;
+    const mySeq = ++_cveDetailSeq;
 
-    // Wire ignore button — only visible on watchlist page where window.ignoreCve exists
+    // Wire ignore button — only visible on watchlist page when watchlist mode is active
     const ignoreBtn = document.getElementById("cve-detail-ignore-btn");
     if (ignoreBtn) {
       ignoreBtn.onclick = null;
-      if (typeof window.ignoreCve === "function") {
+      if (typeof window.ignoreCve === "function" && window._wlActive) {
         const alreadyIgnored = window._ignored && window._ignored.has(cveId);
         ignoreBtn.textContent = alreadyIgnored ? "Ignored" : "Ignore";
         ignoreBtn.disabled = !!alreadyIgnored;
@@ -847,8 +904,10 @@
     bootstrap.Modal.getOrCreateInstance(document.getElementById("cve-detail-modal")).show();
 
     const r = await window.api("/api/cves/" + encodeURIComponent(cveId));
+    if (mySeq !== _cveDetailSeq) return;
     if (!r.ok) { bodyEl.innerHTML = "<em>Couldn't load CVE detail.</em>"; return; }
     const c = await r.json();
+    if (mySeq !== _cveDetailSeq) return;
 
     const sev = c.severity || "UNKNOWN";
 
@@ -856,29 +915,34 @@
     let affectedHtml = "";
     const rows = window.parseAffectedVersions(c.configurations).slice(0, 20);
     if (rows.length) {
-      const items = rows.map(p => {
-        const ranges = p.ranges.map(r => html`<code>${r}</code>`).join(", ");
-        return html`<li><strong>${p.vendor + " / " + p.product}</strong>: ${raw(ranges)}</li>`;
-      }).join("");
-      affectedHtml = html`<h6 class='mt-3'>Affected versions</h6><ul class='small mb-0'>${raw(items)}</ul>`;
+      affectedHtml = "<h6 class='mt-3'>Affected versions</h6><ul class='small mb-0'>"
+        + rows.map(p =>
+            "<li><strong>" + escapeHtml(p.vendor + " / " + p.product) + "</strong>: "
+            + p.ranges.map(r => "<code>" + escapeHtml(r) + "</code>").join(", ") + "</li>"
+          ).join("") + "</ul>";
     }
 
     function _refItem(r) {
-      const url = (r && (r.url || r)) || "";
+      const url = String((r && (r.url || r)) || "").trim();
       const tags = (r && r.tags) || [];
       const nonPatchTags = tags.filter(t => t !== "Patch");
-      return html`<li><a href="${url}" target="_blank" rel="noopener">${url}</a>${
-        nonPatchTags.length ? html` <span class="text-muted small">[${nonPatchTags.join(", ")}]</span>` : ""
-      }</li>`;
+      const linkHtml = /^https?:\/\//i.test(url)
+        ? '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(url) + "</a>"
+        : '<span>' + escapeHtml(url) + '</span>';
+      return "<li>" + linkHtml
+        + (nonPatchTags.length ? ' <span class="text-muted small">[' + nonPatchTags.map(escapeHtml).join(", ") + ']</span>' : "")
+        + "</li>";
     }
     let patchHtml = "", refsHtml = "";
     if (Array.isArray(c.refs) && c.refs.length) {
       const patches = c.refs.filter(r => (r && r.tags || []).includes("Patch"));
       const others  = c.refs.filter(r => !(r && r.tags || []).includes("Patch")).slice(0, 20);
       if (patches.length)
-        patchHtml = html`<h6 class='mt-3' style='color:#02e8ee'>Patches / Fixes</h6><ul class='small'>${raw(patches.map(_refItem).join(""))}</ul>`;
+        patchHtml = "<h6 class='mt-3' style='color:#02e8ee'>Patches / Fixes</h6><ul class='small'>"
+          + patches.map(_refItem).join("") + "</ul>";
       if (others.length)
-        refsHtml = html`<h6 class='mt-3'>References</h6><ul class='small'>${raw(others.map(_refItem).join(""))}</ul>`;
+        refsHtml = "<h6 class='mt-3'>References</h6><ul class='small'>"
+          + others.map(_refItem).join("") + "</ul>";
     }
 
     // EPSS — augment the shared badge with a percentile suffix when present.
@@ -895,34 +959,37 @@
         + pct + '%' + pctLabel + '</span>';
     }
 
-    const accessLabel = window.cvssAccessLabel && window.cvssAccessLabel(c.cvss_v3_vector);
-    bodyEl.innerHTML = html`<div class="mb-3">
-      ${c.is_kev ? raw('<span class="badge kev-badge me-2">KEV</span>') : ""}
-      <span class="badge severity-${sev}">${sev}${c.cvss_v3_score != null ? " · " + c.cvss_v3_score : ""}</span>
-      ${raw(epssHtml)}
-      ${accessLabel ? html`<span class="ms-2" style="font-size:var(--text-xs);color:var(--text-muted);font-weight:500" title="Attack vector · privileges required">${accessLabel}</span>` : ""}
-      ${c.cvss_v3_vector ? html`<div class="small text-muted mt-1"><code>${c.cvss_v3_vector}</code></div>` : ""}
-      </div>
-      <dl class='row small'>
-        <dt class="col-sm-3">Published</dt>
-        <dd class="col-sm-9">${raw(c.published_date ? new Date(c.published_date).toLocaleString() : "—")}</dd>
-        <dt class="col-sm-3">Last modified</dt>
-        <dd class="col-sm-9">${raw(c.last_modified_date ? new Date(c.last_modified_date).toLocaleString() : "—")}</dd>
-      </dl>
-      <h6>Description</h6>
-      <p style="white-space:pre-wrap">${c.description || ""}</p>
-      ${raw(affectedHtml)}
-      ${raw(patchHtml)}
-      ${raw(refsHtml)}
-      <div id="ai-summary-wrap" class="mt-3 pt-2" style="border-top:1px solid rgba(128,128,128,0.2)">
-        <div class="d-flex align-items-center gap-2" style="margin-bottom:4px">
-          <span class="text-muted small" style="font-size:0.7rem;letter-spacing:0.04em;text-transform:uppercase">⚡ AI Summary</span>
-          <button id="ai-regen-btn" title="Regenerate" class="btn btn-link p-0 text-muted" style="font-size:0.75rem;line-height:1;opacity:0.6">↻</button>
-        </div>
-        <div id="ai-summary-body" class="small text-secondary" style="line-height:1.55">
-          <span class="text-muted fst-italic">Analysing…</span>
-        </div>
-      </div>`;
+    bodyEl.innerHTML =
+      '<div class="mb-3">'
+      + (c.is_kev ? '<span class="badge kev-badge me-2">KEV</span>' : '')
+      + '<span class="badge severity-' + String(sev).replace(/[^A-Za-z0-9_-]/g, "") + '">'
+      + escapeHtml(String(sev)) + (c.cvss_v3_score != null ? " · " + escapeHtml(String(c.cvss_v3_score)) : "") + "</span>"
+      + epssHtml
+      + (window.cvssAccessBadgeHtml && window.cvssAccessBadgeHtml(c.cvss_v3_vector)
+          ? '<span class="ms-2">' + window.cvssAccessBadgeHtml(c.cvss_v3_vector) + '</span>'
+          : '')
+      + (c.cvss_v3_vector ? '<div class="small text-muted mt-1"><code>' + escapeHtml(c.cvss_v3_vector) + "</code></div>" : "")
+      +      "</div>"
+      + "<dl class='row small'>"
+      +   '<dt class="col-sm-3">Published</dt>'
+      +   '<dd class="col-sm-9">' + (c.published_date ? window.parseUtc(c.published_date).toLocaleString() : "—") + "</dd>"
+      +   '<dt class="col-sm-3">Last modified</dt>'
+      +   '<dd class="col-sm-9">' + (c.last_modified_date ? window.parseUtc(c.last_modified_date).toLocaleString() : "—") + "</dd>"
+      + "</dl>"
+      + "<h6>Description</h6>"
+      + '<p style="white-space:pre-wrap">' + escapeHtml(c.description || "") + "</p>"
+      + affectedHtml
+      + patchHtml
+      + refsHtml
+      + '<div id="ai-summary-wrap" class="mt-3 pt-2" style="border-top:1px solid rgba(128,128,128,0.2)">'
+      +   '<div class="d-flex align-items-center gap-2" style="margin-bottom:4px">'
+      +     '<span class="text-muted small" style="font-size:0.7rem;letter-spacing:0.04em;text-transform:uppercase">⚡ AI Summary</span>'
+      +     '<button id="ai-regen-btn" title="Regenerate" class="btn btn-link p-0 text-muted" style="font-size:0.75rem;line-height:1;opacity:0.6">↻</button>'
+      +   '</div>'
+      +   '<div id="ai-summary-body" class="small text-secondary" style="line-height:1.55">'
+      +     '<span class="text-muted fst-italic">Analysing…</span>'
+      +   '</div>'
+      + '</div>';
 
     function fetchAiSummary(force) {
       const el = document.getElementById("ai-summary-body");
@@ -1002,7 +1069,7 @@
             rows.forEach(row => {
               const tr = document.createElement("tr");
               [row.field, row.old || "—", row.new || "—",
-               new Date(row.changed_at).toLocaleString()].forEach((val, i) => {
+               window.parseUtc(row.changed_at).toLocaleString()].forEach((val, i) => {
                 const td = document.createElement("td");
                 td.textContent = val;
                 if (i === 1) td.className = "text-muted";
@@ -1076,13 +1143,13 @@
           show();
           return;
         }
-        resultsEl.innerHTML = html`${rows.map((r, i) => {
+        resultsEl.innerHTML = rows.map((r, i) => {
           const title = (r.titles && r.titles[0]) || "";
-          return html`<a class="dropdown-item" href="#" data-i="${raw(i)}">
-            <div><strong>${r.vendor}</strong> &middot; ${r.product}</div>
-            ${title ? html`<div class="small text-muted">${title}</div>` : ""}
-          </a>`;
-        })}`;
+          return '<a class="dropdown-item" href="#" data-i="' + i + '">'
+            + '<div><strong>' + escapeHtml(r.vendor || "") + '</strong> &middot; ' + escapeHtml(r.product || "") + '</div>'
+            + (title ? '<div class="small text-muted">' + escapeHtml(title) + '</div>' : '')
+            + '</a>';
+        }).join("");
         show();
         resultsEl.querySelectorAll("a.dropdown-item").forEach(a => {
           a.addEventListener("click", (ev) => {
@@ -1208,21 +1275,24 @@
       });
     }
 
-    // Mark all as read when dropdown opens; clear badge immediately
+    // Mark all as read when dropdown opens; clear badge immediately, but keep
+    // .notif-unread highlight until the dropdown closes so the user can see what's new.
     toggle.addEventListener("show.bs.dropdown", function () {
       if (badge.classList.contains("d-none")) return;
       badge.classList.add("d-none");
+      api("/api/notifications/mark-read", { method: "POST" });
+    });
+    toggle.addEventListener("hidden.bs.dropdown", function () {
       list.querySelectorAll(".notif-unread").forEach(function (el) {
         el.classList.remove("notif-unread");
       });
-      api("/api/notifications/mark-read", { method: "POST" });
     });
 
     window._loadNotifications = loadNotifications;
 
     document.addEventListener("DOMContentLoaded", function () {
       loadNotifications();
-      setInterval(loadNotifications, 60000);
+      setInterval(() => { if (!document.hidden) loadNotifications(); }, 60000);
     });
   })();
 
@@ -1269,7 +1339,7 @@
 
     document.addEventListener("DOMContentLoaded", function () {
       checkAlerts();
-      setInterval(checkAlerts, 5 * 60 * 1000);
+      setInterval(() => { if (!document.hidden) checkAlerts(); }, 5 * 60 * 1000);
     });
   })();
 
@@ -1279,6 +1349,7 @@
     "/assets":         ["Assets"],
     "/matches":        ["Vulnerabilities"],
     "/news":           ["CVE Intel"],
+    "/github":         ["GitHub Advisories"],
     "/admin/users":    ["Admin", "Users"],
     "/admin/settings": ["Admin", "Settings"],
     "/admin/schedule": ["Admin", "Schedule"],
@@ -1292,7 +1363,6 @@
     var el = document.getElementById("toolbar-breadcrumb");
     if (!el) return;
     el.innerHTML = parts.map(function (p, i) {
-      var isLast = i === parts.length - 1;
       var sep = i > 0 ? '<span class="bc-sep">/</span>' : "";
       if (typeof p === "object" && p !== null) {
         if (p.href) {
@@ -1349,16 +1419,17 @@
     var _timer = null, _items = [], _sel = -1;
 
     var PAGES = [
-      { label: "Dashboard",    href: "/dashboard",       icon: "grid" },
-      { label: "Assets",       href: "/assets",          icon: "server" },
-      { label: "Vulnerabilities", href: "/matches",      icon: "shield" },
-      { label: "CVE Intel",    href: "/news",            icon: "news" },
-      { label: "Users",        href: "/admin/users",     icon: "admin" },
-      { label: "Settings",     href: "/admin/settings",  icon: "admin" },
-      { label: "Schedule",     href: "/admin/schedule",  icon: "admin" },
-      { label: "Jobs",         href: "/admin/jobs",       icon: "admin" },
-      { label: "Audit Log",    href: "/admin/audit",      icon: "admin" },
-      { label: "Sessions",     href: "/admin/sessions",   icon: "admin" },
+      { label: "Dashboard",         href: "/dashboard",       icon: "grid" },
+      { label: "Assets",            href: "/assets",          icon: "server" },
+      { label: "Vulnerabilities",   href: "/matches",         icon: "shield" },
+      { label: "CVE Intel",         href: "/news",            icon: "news" },
+      { label: "GitHub Advisories", href: "/github",          icon: "shield" },
+      { label: "Users",             href: "/admin/users",     icon: "admin" },
+      { label: "Settings",          href: "/admin/settings",  icon: "admin" },
+      { label: "Schedule",          href: "/admin/schedule",  icon: "admin" },
+      { label: "Jobs",              href: "/admin/jobs",       icon: "admin" },
+      { label: "Audit Log",         href: "/admin/audit",      icon: "admin" },
+      { label: "Sessions",          href: "/admin/sessions",   icon: "admin" },
     ];
 
     function open() {
@@ -1386,19 +1457,19 @@
     }
 
     function renderItem(cfg) {
-      var icon = raw('<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">' + svgIcon(cfg.icon) + '</svg>');
+      var icon = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">' + svgIcon(cfg.icon) + '</svg>';
       var badge = cfg.badge
-        ? html`<span class="badge severity-${cfg.badge} ms-1">${cfg.badge}</span>`
-        : "";
-      var kev = cfg.kev ? raw('<span class="badge kev-badge ms-1">KEV</span>') : "";
-      return html`<div class="search-item" data-href="${cfg.href || "#"}">
-        <span class="search-icon">${icon}</span>
-        <span class="search-text">
-          <span class="search-label">${cfg.label}${badge}${kev}</span>
-          ${cfg.sub ? html`<span class="search-sub">${cfg.sub}</span>` : ""}
-        </span>
-        <span class="search-enter-hint">↵</span>
-      </div>`;
+        ? '<span class="badge severity-' + escapeHtml(cfg.badge) + ' ms-1">' + escapeHtml(cfg.badge) + '</span>'
+        : '';
+      var kev = cfg.kev ? '<span class="badge kev-badge ms-1">KEV</span>' : '';
+      return '<div class="search-item" data-href="' + escapeHtml(cfg.href || "#") + '">'
+        + '<span class="search-icon">' + icon + '</span>'
+        + '<span class="search-text">'
+        +   '<span class="search-label">' + escapeHtml(cfg.label) + badge + kev + '</span>'
+        +   (cfg.sub ? '<span class="search-sub">' + escapeHtml(cfg.sub) + '</span>' : '')
+        + '</span>'
+        + '<span class="search-enter-hint">↵</span>'
+        + '</div>';
     }
 
     function buildResults(data, q) {
@@ -1472,15 +1543,22 @@
       else if (item.href) navigate(item.href);
     }
 
+    var _searchSeq = 0;
     async function doSearch(q) {
       q = q.trim();
+      const mySeq = ++_searchSeq;
       if (q.length < 2) {
         buildResults(null, q);
         return;
       }
       try {
         var r = await window.api("/api/search?q=" + encodeURIComponent(q));
-        if (r.ok) buildResults(await r.json(), q);
+        if (mySeq !== _searchSeq) return;
+        if (r.ok) {
+          const d = await r.json();
+          if (mySeq !== _searchSeq) return;
+          buildResults(d, q);
+        }
       } catch (_) {}
     }
 

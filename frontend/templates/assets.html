@@ -3,8 +3,12 @@
 {% block content %}
 
 <div class="page-header">
-  <div class="page-header-title">Assets</div>
+  <div>
+    <div class="page-header-title">Assets</div>
+    <div class="page-header-sub">Inventory of monitored software, hardware, and component CPEs.</div>
+  </div>
   <div class="page-header-actions">
+    <button id="clear-filters-btn" class="btn btn-sm btn-outline-secondary d-none">Clear filters</button>
     <div class="dropdown">
       <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" id="col-toggle-btn" data-bs-toggle="dropdown" aria-expanded="false">Columns</button>
       <ul class="dropdown-menu col-toggle-menu" id="assets-col-menu">
@@ -15,13 +19,14 @@
         <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="risk" checked> Risk</label></li>
       </ul>
     </div>
+    <button class="btn btn-sm btn-outline-secondary" id="export-btn">Export CSV</button>
     <button class="btn btn-sm btn-outline-secondary" id="import-btn">Import CSV</button>
     <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#new-asset-modal">Add asset</button>
   </div>
 </div>
 
-<div class="card mb-3">
-  <div class="card-body">
+<div class="card mb-3 filter-bar-card">
+  <div class="card-body py-2">
     <!-- Section kickers — name the two filter clusters so the bar reads as
          [Search] [Filter by] at a glance. -->
     <div class="filter-section-row">
@@ -30,21 +35,21 @@
     </div>
     <div class="row g-2 align-items-end">
       <div class="col-md-4">
-        <div class="d-flex align-items-center gap-1 mb-1"><label class="form-label mb-0 small text-muted">Search</label><span class="text-muted" style="font-size:var(--text-xs)">· live</span></div>
-        <input class="form-control" id="filter-q" placeholder="Vendor / product / hostname (use ; for multiple terms)">
+        <div class="d-flex align-items-center gap-1 mb-1"><label class="form-label mb-0">Search</label><span class="text-muted" style="font-size:var(--text-xs)">· live</span></div>
+        <input class="form-control form-control-sm" id="filter-q" placeholder="Vendor / product / hostname (use ; for multiple terms)">
       </div>
       <div class="col-auto px-0 d-flex"><span class="filter-bar-sep" aria-hidden="true"></span></div>
       <div class="col-md-2">
-        <label class="form-label small text-muted mb-1">Tag</label>
-        <select class="form-select" id="filter-tag"><option value="">All tags</option></select>
+        <label class="form-label mb-1">Tag</label>
+        <select class="form-select form-select-sm" id="filter-tag"><option value="">All tags</option></select>
       </div>
       <div class="col-md-3">
-        <label class="form-label small text-muted mb-1">Criticality</label>
-        <select class="form-select" id="filter-criticality"><option value="">All criticalities</option></select>
+        <label class="form-label mb-1">Criticality</label>
+        <select class="form-select form-select-sm" id="filter-criticality"><option value="">All criticalities</option></select>
       </div>
       <div class="col-md-2">
-        <label class="form-label small text-muted mb-1">Status</label>
-        <select class="form-select" id="filter-status">
+        <label class="form-label mb-1">Status</label>
+        <select class="form-select form-select-sm" id="filter-status">
           <option value="active" selected>Active</option>
           <option value="decommissioned">Decommissioned</option>
           <option value="">All</option>
@@ -57,7 +62,7 @@
 <div id="asset-bulk-bar" class="d-none alert alert-secondary d-flex align-items-center gap-3 mb-2 py-2">
   <span id="asset-bulk-count" class="small fw-bold"></span>
   <button class="btn btn-sm btn-danger" id="asset-bulk-decommission-btn">Decommission selected</button>
-  {% if user.role == 'admin' %}
+  {% if user.role in ('admin', 'superadmin') %}
   <button class="btn btn-sm btn-danger d-none" id="asset-bulk-delete-btn">Delete permanently</button>
   {% endif %}
   <button class="btn btn-sm btn-outline-info" id="asset-bulk-add-comp-btn">Add Component</button>
@@ -65,7 +70,7 @@
 </div>
 
 <div class="card">
-  <div class="card-body p-0">
+  <div class="card-body p-0 overflow-x-auto">
     <table class="table table-sm table-hover mb-0" id="assets-table">
       <thead class="table-light">
         <tr>
@@ -85,7 +90,7 @@
     </table>
   </div>
   <div class="card-footer d-flex justify-content-between align-items-center">
-    <span class="text-muted small" id="assets-summary">—</span>
+    <span class="text-muted text-xs" id="assets-summary">—</span>
     <nav><ul class="pagination pagination-sm mb-0" id="assets-pagination"></ul></nav>
   </div>
 </div>

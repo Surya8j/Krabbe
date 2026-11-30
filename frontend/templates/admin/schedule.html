@@ -2,8 +2,12 @@
 {% block title %}Schedule &middot; Admin{% endblock %}
 {% block content %}
 
-<div class="page-header"><div class="page-header-title">Schedule</div></div>
-<p class="text-muted small">Worker reconciles changes within ~60 seconds. Use the Run Now buttons to trigger immediately.</p>
+<div class="page-header">
+  <div>
+    <div class="page-header-title">Schedule</div>
+    <div class="page-header-sub">Worker reconciles changes within ~60 seconds. Use Run Now to trigger a job immediately.</div>
+  </div>
+</div>
 
 <div id="schedule-list"></div>
 
@@ -16,39 +20,52 @@ async function load() {
   const rows = await res.json();
   const wrap = document.getElementById("schedule-list");
   wrap.innerHTML = "";
+  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   rows.forEach(r => {
     const card = document.createElement("div");
     card.className = "card mb-3";
+    const isDaily = r.schedule_type === "daily";
+    const safeName = escapeHtml(r.job_name || "");
+    const safeDaily = escapeHtml((r.daily_time || "").substring(0, 5));
+    const safeInterval = r.interval_minutes != null ? Number(r.interval_minutes) : "";
+    const safeTz = escapeHtml(r.timezone || "");
+    const safeModBy = escapeHtml(r.last_modified_by || "—");
     card.innerHTML =
       "<div class='card-body'>" +
       "<div class='d-flex justify-content-between align-items-start'>" +
-      "<h5 class='mb-3'>" + r.job_name + "</h5>" +
-      "<button class='btn btn-sm btn-primary run-now' data-name='" + r.job_name + "'>Run Now</button>" +
+      "<div class='fw-semibold mb-3' style='font-size:var(--text-md)'>" + safeName + "</div>" +
+      "<button class='btn btn-sm btn-primary run-now' data-name='" + safeName + "'>Run Now</button>" +
       "</div>" +
-      "<form data-name='" + r.job_name + "' class='row g-2'>" +
-      "<div class='col-md-2'><div class='form-check mt-2'>" +
+      "<form data-name='" + safeName + "' class='row g-2 align-items-end'>" +
+      "<div class='col-md-2'><div class='form-check mb-1'>" +
         "<input class='form-check-input' type='checkbox' name='enabled'" + (r.enabled ? " checked" : "") + ">" +
-        "<label class='form-check-label'>Enabled</label></div></div>" +
+        "<label class='form-check-label text-sm'>Enabled</label></div></div>" +
       "<div class='col-md-2'><label class='form-label'>Mode</label>" +
-        "<select class='form-select' name='schedule_type'>" +
-        "<option value='daily'" + (r.schedule_type === "daily" ? " selected" : "") + ">Daily at</option>" +
-        "<option value='interval'" + (r.schedule_type === "interval" ? " selected" : "") + ">Every N minutes</option>" +
+        "<select class='form-select form-select-sm' name='schedule_type'>" +
+        "<option value='daily'" + (isDaily ? " selected" : "") + ">Daily at</option>" +
+        "<option value='interval'" + (!isDaily ? " selected" : "") + ">Every N minutes</option>" +
         "</select></div>" +
       "<div class='col-md-2'><label class='form-label'>Time of day</label>" +
-        "<input type='time' class='form-control' name='daily_time' step='60' value='" + (r.daily_time || "").substring(0,5) + "'>" +
+        "<input type='time' class='form-control form-control-sm' name='daily_time' step='60' value='" + safeDaily + "'" + (!isDaily ? " disabled" : "") + ">" +
         "</div>" +
       "<div class='col-md-2'><label class='form-label'>Interval (minutes)</label>" +
-        "<input type='number' class='form-control' name='interval_minutes' min='1' value='" + (r.interval_minutes || "") + "'>" +
+        "<input type='number' class='form-control form-control-sm' name='interval_minutes' min='1' value='" + safeInterval + "'" + (isDaily ? " disabled" : "") + ">" +
         "</div>" +
       "<div class='col-md-2'><label class='form-label'>Timezone</label>" +
-        "<input type='text' class='form-control' name='timezone' value='" + r.timezone + "'></div>" +
+        "<input type='text' class='form-control form-control-sm' name='timezone' value='" + safeTz + "'></div>" +
       "<div class='col-md-2 d-flex align-items-end'>" +
-        "<button type='button' class='btn btn-primary save-sched'>Save</button></div>" +
+        "<button type='button' class='btn btn-sm btn-primary save-sched'>Save</button></div>" +
       "</form>" +
-      "<div class='small text-muted mt-2'>Last modified by " + (r.last_modified_by || "—") +
-        " · " + new Date(r.last_modified_at).toLocaleString() + "</div>" +
+      "<div class='text-xs text-muted mt-2'>Last modified by " + safeModBy +
+        " · " + (r.last_modified_at ? _toUtc(r.last_modified_at).toLocaleString() : "—") + "</div>" +
       "</div>";
     wrap.appendChild(card);
+    const form = card.querySelector("form");
+    form.schedule_type.addEventListener("change", () => {
+      const daily = form.schedule_type.value === "daily";
+      form.daily_time.disabled = !daily;
+      form.interval_minutes.disabled = daily;
+    });
   });
 
   document.querySelectorAll(".save-sched").forEach(btn => {
@@ -65,7 +82,7 @@ async function load() {
       const res = await api("/api/admin/schedule/" + encodeURIComponent(name), {
         method: "PUT", body: JSON.stringify(body),
       });
-      if (res.ok) toast("Saved " + name, "success");
+      if (res.ok) { toast("Saved " + name, "success"); load(); }
       else { const d = await res.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
     });
   });

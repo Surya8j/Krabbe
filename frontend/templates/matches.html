@@ -3,16 +3,19 @@
 {% block content %}
 
 <div class="page-header">
-  <div class="d-flex align-items-center gap-3">
-    <div class="page-header-title">Vulnerabilities</div>
-    <span class="d-flex align-items-center gap-3 font-monospace" id="m-stats" style="font-size:0.78rem">
-      <span id="stat-total"    style="color:var(--text-muted)"   title="Total">—</span>
-      <span id="stat-critical" style="color:var(--sev-critical)" title="Critical">—</span>
-      <span id="stat-high"     style="color:var(--sev-high)"     title="High">—</span>
-      <span id="stat-medium"   style="color:var(--sev-medium)"   title="Medium">—</span>
-      <span id="stat-low"      style="color:var(--sev-low)"      title="Low">—</span>
-      <span id="stat-kev"      style="color:var(--kev-color)"    title="KEV">—</span>
-    </span>
+  <div>
+    <div class="d-flex align-items-center gap-3 flex-wrap">
+      <div class="page-header-title">Vulnerabilities</div>
+      <span class="d-flex align-items-center gap-3 font-monospace" id="m-stats" style="font-size:0.78rem">
+        <span id="stat-total"    style="color:var(--text-muted)"   title="Total">—</span>
+        <span id="stat-critical" style="color:var(--sev-critical)" title="Critical">—</span>
+        <span id="stat-high"     style="color:var(--sev-high)"     title="High">—</span>
+        <span id="stat-medium"   style="color:var(--sev-medium)"   title="Medium">—</span>
+        <span id="stat-low"      style="color:var(--sev-low)"      title="Low">—</span>
+        <span id="stat-kev"      style="color:var(--kev-color)"    title="KEV">—</span>
+      </span>
+    </div>
+    <div class="page-header-sub">Active CVE matches across monitored assets, grouped by CVE.</div>
   </div>
   <div class="page-header-actions">
     <button id="clear-filters-btn" class="btn btn-sm btn-outline-secondary d-none">Clear filters</button>
@@ -30,8 +33,8 @@
   </div>
 </div>
 
-<div class="card mb-3">
-  <div class="card-body">
+<div class="card mb-3 filter-bar-card">
+  <div class="card-body py-2">
     <!-- Section kickers — name the three filter clusters so the bar reads as
          [Search] [Filter by] [Range] at a glance. Sits above the field row. -->
     <div class="filter-section-row">
@@ -41,15 +44,16 @@
     </div>
     <div class="row g-2 align-items-end">
       <div class="col-md-3">
-        <div class="d-flex align-items-center gap-1 mb-1"><label class="form-label text-muted small mb-0">Search</label><span class="text-muted" style="font-size:var(--text-xs)">· live</span></div>
-        <input class="form-control" id="filter-q" placeholder="Search all fields&hellip; cve:2016 for ID only, use ; for multiple terms">
+        <div class="d-flex align-items-center gap-1 mb-1"><label class="form-label mb-0">Search</label><span class="text-muted" style="font-size:var(--text-xs)">· live</span></div>
+        <input class="form-control form-control-sm" id="filter-q" placeholder="Search all fields&hellip; cve:2016 for ID only, use ; for multiple terms">
       </div>
       <div class="col-auto px-0 d-flex"><span class="filter-bar-sep" aria-hidden="true"></span></div>
       <div class="col-md-2">
-        <label class="form-label text-muted small mb-1">Status</label>
-        <select class="form-select" id="filter-status">
+        <label class="form-label mb-1">Status</label>
+        <select class="form-select form-select-sm" id="filter-status">
           <option value="open" selected>Open</option>
           <option value="wip">WIP</option>
+          <option value="needs_review">Needs review</option>
           <option value="mitigated">Mitigated</option>
           <option value="false_positive">False positive</option>
           <option value="accepted_risk">Accepted risk</option>
@@ -57,8 +61,8 @@
         </select>
       </div>
       <div class="col-md-2">
-        <label class="form-label text-muted small mb-1">Severity</label>
-        <select class="form-select" id="filter-severity">
+        <label class="form-label mb-1">Severity</label>
+        <select class="form-select form-select-sm" id="filter-severity">
           <option value="">All</option>
           <option value="CRITICAL">Critical</option>
           <option value="HIGH">High</option>
@@ -66,33 +70,33 @@
           <option value="LOW">Low</option>
         </select>
       </div>
-      <div class="col-md-auto d-flex flex-column justify-content-end pb-1">
-        <div class="form-check">
+      <div class="col-md-auto d-flex align-items-center gap-3 pb-1">
+        <div class="form-check mb-0">
           <input class="form-check-input" type="checkbox" id="filter-kev">
-          <label class="form-check-label" for="filter-kev">KEV</label>
+          <label class="form-check-label text-sm" for="filter-kev">KEV</label>
         </div>
-        <div class="form-check mt-1">
-          <input class="form-check-input" type="checkbox" id="filter-new" checked>
-          <label class="form-check-label" for="filter-new">NEW</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-new">
+          <label class="form-check-label text-sm" for="filter-new">NEW</label>
         </div>
       </div>
       <div class="col-auto px-0 d-flex"><span class="filter-bar-sep" aria-hidden="true"></span></div>
-      <div class="col-md-2">
-        <label class="form-label text-muted small mb-1">Published &ge; year</label>
-        <select class="form-select" id="filter-published">
+      <div class="col-md-1" style="min-width:110px">
+        <label class="form-label mb-1">Published</label>
+        <select class="form-select form-select-sm" id="filter-published">
           <option value="">Any age</option>
-          {% for y in range(current_year(), 2009, -1) %}
+          {% for y in range(current_year(), 2025, -1) %}
           <option value="{{ y }}">{{ y }}</option>
           {% endfor %}
         </select>
       </div>
       <div class="col-md-2">
-        <label class="form-label text-muted small mb-1">Introduced after</label>
-        <input class="form-control" type="date" id="filter-introduced">
+        <label class="form-label mb-1">Introduced after</label>
+        <input class="form-control form-control-sm" type="date" id="filter-introduced" min="2026-05-07">
       </div>
-      <div class="col-md-1">
-        <label class="form-label text-muted small mb-1">EPSS min %</label>
-        <input class="form-control" type="number" id="filter-epss" min="0" max="100" step="0.01" placeholder="10">
+      <div class="col-md-1" style="min-width:95px">
+        <label class="form-label mb-1">EPSS min %</label>
+        <input class="form-control form-control-sm" type="number" id="filter-epss" min="0" max="100" step="0.01" placeholder="e.g. 10">
       </div>
     </div>
   </div>
@@ -105,6 +109,7 @@
     <option value="">Change status to&hellip;</option>
     <option value="open">Open</option>
     <option value="wip">WIP</option>
+    <option value="needs_review">Needs review</option>
     <option value="mitigated">Mitigated</option>
     <option value="false_positive">False positive</option>
     <option value="accepted_risk">Accepted risk</option>
@@ -123,15 +128,15 @@
         <th class="sortable" data-sort="epss" data-col="epss">EPSS</th>
         <th data-col="kev">KEV</th>
         <th data-col="assets">Asset(s)</th>
-        <th data-col="access">Access</th>
+        <th data-col="access" title="Attacker × creds (CVSS Access Vector · Privileges Required)">Access</th>
         <th>Status</th>
         <th class="sortable" data-sort="detected" data-col="detected">Detected</th>
       </tr></thead>
       <tbody></tbody>
     </table>
   </div>
-  <div class="card-footer d-flex justify-content-between">
-    <span id="m-summary" class="text-muted small">—</span>
+  <div class="card-footer d-flex justify-content-between align-items-center">
+    <span id="m-summary" class="text-muted text-xs">—</span>
     <nav><ul id="m-pag" class="pagination pagination-sm mb-0"></ul></nav>
   </div>
 </div>
@@ -162,12 +167,12 @@
 {% endblock %}
 {% block scripts %}
 <script>
-let _s = { page: 1, page_size: 25, sort_by: "detected", sort_dir: "desc" };
+let _s = { page: 1, page_size: 25, sort_by: "detected", sort_dir: "desc", detected_date: "" };
 let _loadSeq = 0;
 
 function _showSkeletonTable() {
   const tbody = document.querySelector("#matches-table tbody");
-  const colWidths = ["24px","100px","72px","55px","38px","110px","78px","72px"];
+  const colWidths = ["24px","100px","72px","55px","38px","110px","55px","78px","72px"];
   tbody.innerHTML = Array.from({length: 10}, () =>
     "<tr>" + colWidths.map(w =>
       "<td><div class='skeleton sk-line' style='width:" + w + "'></div></td>"
@@ -175,7 +180,7 @@ function _showSkeletonTable() {
   ).join("");
 }
 
-const FILTER_DEFAULTS = { "filter-q": "", "filter-status": "open", "filter-severity": "", "filter-epss": "", "filter-published": "", "filter-introduced": "", "filter-kev": false, "filter-new": true };
+const FILTER_DEFAULTS = { "filter-q": "", "filter-status": "open", "filter-severity": "", "filter-epss": "", "filter-published": "", "filter-introduced": "", "filter-kev": false, "filter-new": false };
 const CACHE_KEY = "u" + window._uid + "_matches_filters";
 
 function saveFilters() {
@@ -212,8 +217,51 @@ function restoreFilters() {
 }
 
 function updateClearBtn(v) {
-  const active = Object.keys(FILTER_DEFAULTS).some(k => String(v[k] ?? FILTER_DEFAULTS[k]) !== String(FILTER_DEFAULTS[k]));
+  const active = Boolean(_s.detected_date) || Object.keys(FILTER_DEFAULTS).some(k => String(v[k] ?? FILTER_DEFAULTS[k]) !== String(FILTER_DEFAULTS[k]));
   document.getElementById("clear-filters-btn").classList.toggle("d-none", !active);
+  let chip = document.getElementById("detected-date-chip");
+  if (_s.detected_date) {
+    if (!chip) {
+      chip = document.createElement("span");
+      chip.id = "detected-date-chip";
+      chip.className = "badge bg-info text-dark d-inline-flex align-items-center gap-1";
+      const headerLeft = document.querySelector(".page-header > div");
+      if (headerLeft) headerLeft.appendChild(chip);
+    }
+    chip.innerHTML = "Detected on " + escapeHtml(_s.detected_date)
+      + " <button type='button' class='btn-close' style='width:0.9rem;height:0.9rem;font-size:0.85rem' aria-label='Clear date'></button>";
+    chip.querySelector("button").addEventListener("click", () => {
+      _s.detected_date = "";
+      if (location.search.includes("detected_date=")) history.replaceState(null, "", "/matches");
+      updateClearBtn(JSON.parse(localStorage.getItem(CACHE_KEY) || "{}"));
+      _s.page = 1; load(); loadStats();
+    });
+  } else if (chip) {
+    chip.remove();
+  }
+}
+
+function applyUrlFilters() {
+  const qs = new URLSearchParams(location.search);
+  if (![...qs.keys()].length) return false;
+  if (qs.has("q")) document.getElementById("filter-q").value = qs.get("q") || "";
+  if (qs.has("status")) document.getElementById("filter-status").value = qs.get("status") || "";
+  if (qs.has("severity")) document.getElementById("filter-severity").value = (qs.get("severity") || "").toUpperCase();
+  if (qs.has("kev_only")) document.getElementById("filter-kev").checked = qs.get("kev_only") === "true";
+  if (qs.has("new_only")) document.getElementById("filter-new").checked = qs.get("new_only") === "true";
+  if (qs.has("introduced_after")) document.getElementById("filter-introduced").value = qs.get("introduced_after") || "";
+  if (qs.has("detected_date")) _s.detected_date = qs.get("detected_date") || "";
+  updateClearBtn({
+    "filter-q": document.getElementById("filter-q").value,
+    "filter-status": document.getElementById("filter-status").value,
+    "filter-severity": document.getElementById("filter-severity").value,
+    "filter-epss": document.getElementById("filter-epss").value,
+    "filter-published": document.getElementById("filter-published").value,
+    "filter-introduced": document.getElementById("filter-introduced").value,
+    "filter-kev": document.getElementById("filter-kev").checked,
+    "filter-new": document.getElementById("filter-new").checked,
+  });
+  return true;
 }
 
 function clearFilters() {
@@ -225,9 +273,15 @@ function clearFilters() {
   document.getElementById("filter-introduced").value = FILTER_DEFAULTS["filter-introduced"];
   document.getElementById("filter-kev").checked      = FILTER_DEFAULTS["filter-kev"];
   document.getElementById("filter-new").checked      = FILTER_DEFAULTS["filter-new"];
+  _s.detected_date = "";
+  if (location.search) history.replaceState(null, "", "/matches");
   localStorage.removeItem(CACHE_KEY);
-  document.getElementById("clear-filters-btn").classList.add("d-none");
+  updateClearBtn(FILTER_DEFAULTS);
+  _selected.clear();
   _selectAllPages = false;
+  const hdr = document.getElementById("select-all");
+  if (hdr) { hdr.checked = false; hdr.indeterminate = false; }
+  updateBulkBar();
   _s.page = 1; load(); loadStats();
 }
 
@@ -361,8 +415,9 @@ function _currentFilterParams() {
   if (epss)       p.set("epss_min", (parseFloat(epss) / 100).toFixed(4));
   if (kev)        p.set("kev_only", "true");
   if (newOnly)    p.set("new_only", "true");
-  if (pub)        p.set("published_after", pub);
+  if (pub)        p.set("published_year", pub);
   if (introduced) p.set("introduced_after", introduced);
+  if (_s.detected_date) p.set("detected_date", _s.detected_date);
   return p;
 }
 
@@ -402,8 +457,9 @@ async function load() {
   if (epss)       p.set("epss_min", (parseFloat(epss) / 100).toFixed(4));
   if (kev)        p.set("kev_only", "true");
   if (newOnly)    p.set("new_only", "true");
-  if (pub)        p.set("published_after", pub);
+  if (pub)        p.set("published_year", pub);
   if (introduced) p.set("introduced_after", introduced);
+  if (_s.detected_date) p.set("detected_date", _s.detected_date);
   if (_s.sort_by) { p.set("sort_by", _s.sort_by); p.set("sort_dir", _s.sort_dir); }
   const seq = ++_loadSeq;
   _showSkeletonTable();
@@ -414,12 +470,12 @@ async function load() {
   _shiftAnchor = null;
   const tbody = document.querySelector("#matches-table tbody");
   tbody.innerHTML = "";
-  const _newThreshold = new Date(Date.now() - (window._newMatchWindowHours || 168) * 3600 * 1000);
-  const _toUtc = s => s ? new Date(s.endsWith('Z') ? s : s + 'Z') : null;
+  const _24hAgo = new Date(Date.now() - 24 * 3600 * 1000);
+  const _toUtc = s => window.parseUtc(s);
   data.items.forEach(m => {
     const tr = document.createElement("tr");
     const allChecked = m.match_ids.every(id => _selected.has(id));
-    const isNew = m.detected_at && _toUtc(m.detected_at) > _newThreshold;
+    const isNew = m.detected_at && _toUtc(m.detected_at) > _24hAgo;
     const newBadge = isNew ? "<span class='badge badge-new ms-1'>NEW</span>" : "";
     const assetCell = m.asset_count === 1
       ? "<a href='/assets/" + m.assets[0].id + "'>" + escapeHtml(m.assets[0].label) + "</a>"
@@ -427,17 +483,19 @@ async function load() {
     const epssCell = m.epss_score != null
       ? window.epssBadgeHtml(m.epss_score, { bare: true })
       : "<span class='text-muted'>—</span>";
-    const statusLabels = { open: "Open", wip: "WIP", mitigated: "Mitigated", false_positive: "False positive", accepted_risk: "Accepted risk" };
+    const statusLabels = { open: "Open", wip: "WIP", needs_review: "Needs review", mitigated: "Mitigated", false_positive: "False positive", accepted_risk: "Accepted risk" };
+    const safeCveId = escapeHtml(m.cve_id || "");
+    const safeStatusCls = String(m.status || "").replace(/[^A-Za-z0-9_-]/g, "");
     tr.innerHTML =
       "<td><input type='checkbox' class='form-check-input row-check' data-ids='" + m.match_ids.join(",") + "'" + (allChecked ? " checked" : "") + "></td>" +
-      "<td><a href='#' data-cve='" + m.cve_id + "'>" + m.cve_id + "</a>" + newBadge + "</td>" +
+      "<td><a href='#' class='font-monospace text-xs fw-semibold' data-cve='" + safeCveId + "'>" + safeCveId + "</a>" + newBadge + "</td>" +
       "<td>" + severityBadge(m.severity) + "</td>" +
-      "<td data-col='epss'>" + epssCell + "</td>" +
-      "<td data-col='kev'>" + (m.is_kev ? "<span class='badge kev-badge'>KEV</span>" : "") + "</td>" +
+      "<td data-col='epss' class='font-monospace'>" + epssCell + "</td>" +
+      "<td data-col='kev'>" + (m.is_kev ? "<span class='badge kev-badge'>KEV</span>" : "<span class='text-muted text-xs'>—</span>") + "</td>" +
       "<td data-col='assets'>" + assetCell + "</td>" +
-      "<td data-col='access' class='text-xs text-muted'>" + (cvssAccessLabel(m.cvss_v3_vector) || "—") + "</td>" +
-      "<td><span class='status-" + m.status + "'>" + (statusLabels[m.status] || m.status) + "</span></td>" +
-      "<td data-col='detected' class='text-xs text-muted'>" + new Date(m.detected_at).toLocaleDateString() + "</td>";
+      "<td data-col='access'>" + (window.cvssAccessBadgeHtml(m.cvss_v3_vector) || "<span class='text-muted text-xs'>—</span>") + "</td>" +
+      "<td><span class='status-" + safeStatusCls + "'>" + escapeHtml(statusLabels[m.status] || m.status || "") + "</span></td>" +
+      "<td data-col='detected' class='text-xs text-muted'>" + (m.detected_at ? _toUtc(m.detected_at).toLocaleDateString() : "—") + "</td>";
     tbody.appendChild(tr);
     const rowCheck = tr.querySelector(".row-check");
     const applyRowSelection = (cb) => {
@@ -477,7 +535,8 @@ async function load() {
   });
   if (!data.items.length) {
     const _f = (id) => document.getElementById(id);
-    const hasFilters = (_f("filter-q").value
+    const hasFilters = Boolean(_s.detected_date
+      || _f("filter-q").value
       || _f("filter-severity").value
       || _f("filter-status").value !== "open"
       || _f("filter-kev").checked
@@ -492,7 +551,7 @@ async function load() {
         sub: "Try adjusting severity, status, or other filter criteria",
         cta: { label: "Clear filters", variant: "outline-secondary",
                onClick: clearFilters },
-        colspan: 8,
+        colspan: 9,
       });
     } else {
       window.renderEmptyState(tbody, {
@@ -501,7 +560,7 @@ async function load() {
         sub: "Run a scan to check your assets against the latest CVE database",
         cta: { label: "Run scan now", variant: "primary",
                onClick: () => document.getElementById("scan-now-btn")?.click() },
-        colspan: 8,
+        colspan: 9,
       });
     }
   }
@@ -541,6 +600,7 @@ function renderPag(data) {
 
 document.addEventListener("DOMContentLoaded", () => {
   restoreFilters();
+  applyUrlFilters();
   load();
   loadStats();
 
@@ -562,10 +622,14 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Filter change resets the "select all matching" mode — the previous
-  // expansion no longer corresponds to the new filter set.
+  // Filter change resets selection & the "select all matching" mode — the previous
+  // selection no longer corresponds to the new filter set.
   const _onFilterChange = () => {
+    _selected.clear();
     _selectAllPages = false;
+    const hdr = document.getElementById("select-all");
+    if (hdr) { hdr.checked = false; hdr.indeterminate = false; }
+    updateBulkBar();
     saveFilters();
     _s.page = 1;
     load();
@@ -583,9 +647,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("clear-filters-btn").addEventListener("click", clearFilters);
 
-  // Export CSV — selected rows only if any are selected, otherwise all matching filters
+  // Export CSV — selected rows only if explicitly selected (without select-all-pages), otherwise all matching filters
   document.getElementById("export-btn").addEventListener("click", async () => {
-    if (_selected.size > 0) {
+    if (_selected.size > 0 && !_selectAllPages) {
       // POST selected IDs, receive blob
       const res = await api("/api/matches/export/selected", {
         method: "POST",
@@ -599,25 +663,7 @@ document.addEventListener("DOMContentLoaded", () => {
       document.body.appendChild(a); a.click();
       setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
     } else {
-      // GET all matching filters
-      const p = new URLSearchParams();
-      const q          = document.getElementById("filter-q").value.trim();
-      const status     = document.getElementById("filter-status").value;
-      const sev        = document.getElementById("filter-severity").value;
-      const epss       = document.getElementById("filter-epss").value;
-      const kev        = document.getElementById("filter-kev").checked;
-      const newOnly    = document.getElementById("filter-new").checked;
-      const pub        = document.getElementById("filter-published").value;
-      const introduced = document.getElementById("filter-introduced").value;
-      if (q)          p.set("q", q);
-      if (status)     p.set("status", status);
-      if (sev)        p.set("severity", sev);
-      if (epss)       p.set("epss_min", (parseFloat(epss) / 100).toFixed(4));
-      if (kev)        p.set("kev_only", "true");
-      if (newOnly)    p.set("new_only", "true");
-      if (pub)        p.set("published_after", pub);
-      if (introduced) p.set("introduced_after", introduced);
-      window.location.href = "/api/matches/export?" + p;
+      window.location.href = "/api/matches/export?" + _currentFilterParams();
     }
   });
 
@@ -654,9 +700,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("bulk-apply-btn").addEventListener("click", () => {
     const newStatus = document.getElementById("bulk-status").value;
     if (!newStatus) { toast("Select a status first", "warning"); return; }
-    if (!_selected.size) { toast("No rows selected", "warning"); return; }
+    if (!_selectAllPages && !_selected.size) { toast("No rows selected", "warning"); return; }
+    const countLabel = _selectAllPages
+      ? `${_totalMatching.toLocaleString()} matching CVE(s)`
+      : `${_selected.size.toLocaleString()} match(es)`;
     document.getElementById("bulk-confirm-msg").textContent =
-      `Change ${_selected.size.toLocaleString()} match(es) to "${newStatus}".`;
+      `Change ${countLabel} to "${newStatus}".`;
     document.getElementById("bulk-notes").value = "";
     bootstrap.Modal.getOrCreateInstance(document.getElementById("bulk-confirm-modal")).show();
   });
@@ -666,7 +715,14 @@ document.addEventListener("DOMContentLoaded", () => {
     const notes     = document.getElementById("bulk-notes").value.trim();
     bootstrap.Modal.getInstance(document.getElementById("bulk-confirm-modal")).hide();
 
-    const body = { ids: [..._selected], status: newStatus };
+    const body = _selectAllPages
+      ? {
+          ids: [],
+          all_matching: true,
+          filters: Object.fromEntries(_currentFilterParams()),
+          status: newStatus,
+        }
+      : { ids: [..._selected], status: newStatus };
     if (notes) body.notes = notes;
 
     const res = await api("/api/matches/bulk-update", {

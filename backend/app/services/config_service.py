@@ -22,6 +22,43 @@ from app.services.encryption import SecretDecryptError, decrypt_value, encrypt_v
 
 logger = logging.getLogger(__name__)
 
+_BUILTIN_DEFAULTS: dict[str, dict[str, Any]] = {
+    "network.allow_0000": {
+        "value": True,
+        "value_type": "bool",
+        "is_secret": False,
+        "category": "network",
+        "label": "Host on 0.0.0.0 (Allow LAN / External Access)",
+        "description": (
+            "When enabled, the application accepts connections on 0.0.0.0 "
+            "(all network interfaces / LAN IP). When disabled, access is "
+            "restricted to localhost (127.0.0.1)."
+        ),
+    },
+    "api.external_key": {
+        "value": "",
+        "value_type": "secret",
+        "is_secret": True,
+        "category": "network",
+        "label": "External CVE Lookup API Key",
+        "description": (
+            "API key required to call the external CVE lookup endpoint "
+            "(/api/cves/lookup) via X-API-Key, apiKey, or Authorization: Bearer header."
+        ),
+    },
+    "app.logo": {
+        "value": "/static/favicon.svg",
+        "value_type": "string",
+        "is_secret": False,
+        "category": "app",
+        "label": "Application logo",
+        "description": (
+            "Logo shown in the sidebar, login page, and browser tab icon. "
+            "Upload an image using the Application Logo card above or enter a /static/... path."
+        ),
+    },
+}
+
 
 class ConfigService(CachedSingleton):
     def __init__(self) -> None:
@@ -38,6 +75,16 @@ class ConfigService(CachedSingleton):
             rows = db.query(SystemConfig).all()
             cache: dict[str, Any] = {}
             meta: dict[str, dict[str, Any]] = {}
+            for k, d in _BUILTIN_DEFAULTS.items():
+                cache[k] = d["value"]
+                meta[k] = {
+                    "value_type": d["value_type"],
+                    "is_secret": d["is_secret"],
+                    "category": d["category"],
+                    "label": d["label"],
+                    "description": d["description"],
+                    "decrypt_failed": False,
+                }
             for row in rows:
                 value = row.value
                 decrypt_failed = False
@@ -55,11 +102,12 @@ class ConfigService(CachedSingleton):
                         logger.error("config_service: failed to decrypt secret %r", row.key)
                         value = None
                         decrypt_failed = True
+                force_secret = bool(_BUILTIN_DEFAULTS.get(row.key, {}).get("is_secret"))
                 if not decrypt_failed:
                     cache[row.key] = value
                 meta[row.key] = {
-                    "value_type": row.value_type,
-                    "is_secret": row.is_secret,
+                    "value_type": "secret" if force_secret else row.value_type,
+                    "is_secret": True if force_secret else row.is_secret,
                     "category": row.category,
                     "label": row.label,
                     "description": row.description,
@@ -74,10 +122,6 @@ class ConfigService(CachedSingleton):
     def get(self, key: str, default: Any = None) -> Any:
         self._ensure_fresh()
         return self._cache.get(key, default)
-
-    def get_meta(self, key: str) -> dict[str, Any] | None:
-        self._ensure_fresh()
-        return self._meta.get(key)
 
     def all_by_category(self) -> dict[str, list[dict[str, Any]]]:
         """For the admin settings page. Secret values are masked."""
@@ -100,7 +144,20 @@ class ConfigService(CachedSingleton):
         """Validates, encrypts secrets, persists, invalidates cache. Returns before/after for audit."""
         row = db.query(SystemConfig).filter(SystemConfig.key == key).one_or_none()
         if row is None:
-            raise KeyError(f"Unknown config key: {key}")
+            if key in _BUILTIN_DEFAULTS:
+                d = _BUILTIN_DEFAULTS[key]
+                row = SystemConfig(
+                    key=key,
+                    value=d["value"],
+                    value_type=d["value_type"],
+                    category=d["category"],
+                    label=d["label"],
+                    description=d["description"],
+                    is_secret=d["is_secret"],
+                )
+                db.add(row)
+            else:
+                raise KeyError(f"Unknown config key: {key}")
 
         coerced = _coerce(value, row.value_type)
 
@@ -113,6 +170,10 @@ class ConfigService(CachedSingleton):
                 before = decrypt_value(before)
             except SecretDecryptError:
                 before = "<undecryptable>"
+
+        if _BUILTIN_DEFAULTS.get(key, {}).get("is_secret") and not row.is_secret:
+            row.is_secret = True
+            row.value_type = "secret"
 
         if row.is_secret:
             stored = encrypt_value(coerced if isinstance(coerced, str) else str(coerced))

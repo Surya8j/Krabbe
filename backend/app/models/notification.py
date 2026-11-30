@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, func
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -12,7 +12,7 @@ class ScanNotification(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     job_run_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("job_runs.id", ondelete="CASCADE"), nullable=True
+        BigInteger, ForeignKey("job_runs.id", ondelete="CASCADE"), nullable=True
     )
     job_name: Mapped[str] = mapped_column(String(50), nullable=False)
     new_vulnerabilities: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

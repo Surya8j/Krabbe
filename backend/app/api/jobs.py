@@ -18,6 +18,15 @@ from app.services.audit_service import write_audit
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
 
+ALLOWED_JOBS = {
+    "cve_fetch", "cpe_refresh", "ghsa_fetch", "match_scan", "kev_refresh",
+    "manual_scan", "watchlist_fetch", "epss_refresh", "retention_cleanup",
+}
+
+
+def _like_escape(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 
 def _assert_not_running(db: Session, job_name: str) -> None:
     running = is_running(db, job_name)
@@ -31,10 +40,16 @@ def _assert_not_running(db: Session, job_name: str) -> None:
     # produced a JobRun row yet, so is_running() returns None, but firing
     # another enqueue would race two workers on the same scan. Reject if
     # any pending entry for this job_name is already in the jobstore.
-    pending = db.execute(
-        text("SELECT id FROM apscheduler_jobs WHERE id LIKE :prefix LIMIT 1"),
-        {"prefix": f"manual-{job_name}-%"},
-    ).fetchone()
+    pending = None
+    sp = db.begin_nested()
+    try:
+        pending = db.execute(
+            text("SELECT id FROM apscheduler_jobs WHERE id LIKE :prefix ESCAPE '\\' LIMIT 1"),
+            {"prefix": f"manual-{_like_escape(job_name)}-%"},
+        ).fetchone()
+        sp.commit()
+    except Exception:
+        sp.rollback()
     if pending:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -63,13 +78,9 @@ def run_job(
     """Trigger any registered job immediately. Admin-only — these jobs hit
     upstream NVD/GHSA/EPSS APIs and rewrite global state. Concurrency-guarded
     by job name."""
-    ALLOWED = {
-        "cve_fetch", "cpe_refresh", "ghsa_fetch", "match_scan", "kev_refresh",
-        "manual_scan", "watchlist_fetch", "epss_refresh", "retention_cleanup",
-    }
-    if job_name not in ALLOWED:
+    if job_name not in ALLOWED_JOBS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                            f"Unknown job: {job_name}. Allowed: {sorted(ALLOWED)}")
+                            f"Unknown job: {job_name}. Allowed: {sorted(ALLOWED_JOBS)}")
     ctx = request_context(request)
     _assert_not_running(db, job_name)
     aps_id = enqueue(job_name, triggered_by=user.username)
@@ -107,8 +118,11 @@ def scan_now(
 
 
 class BackfillRequest(BaseModel):
-    start: str  # ISO date e.g. "2019-01-01"
-    end: str    # ISO date e.g. "2019-12-31"
+    start: str  # ISO date e.g. "2024-01-01"
+    end: str    # ISO date e.g. "2026-11-26"
+    include_github: bool = True
+    include_watchlist: bool = True
+    run_match_scan: bool = True
 
 
 @router.post("/backfill", response_model=ScanNowResponse,
@@ -119,30 +133,58 @@ def backfill_cves(
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> ScanNowResponse:
-    """Trigger a CVE fetch for an explicit date range (backfill)."""
-    from datetime import datetime as _dt
+    """Trigger a historical backfill for CVE Intel, Watchlist, and GitHub Advisories."""
+    from app.services.nvd_client import to_utc_naive
     if user.role not in ("admin", "superadmin"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin only")
     try:
-        _dt.fromisoformat(payload.start)
-        _dt.fromisoformat(payload.end)
+        start_dt = to_utc_naive(payload.start)
+        end_dt = to_utc_naive(payload.end)
     except ValueError:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid date format")
-    if payload.start >= payload.end:
+    if start_dt >= end_dt:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "start must be before end")
+    if start_dt < datetime(2026, 5, 7):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Start date cannot be earlier than 2026-05-07",
+        )
 
     _assert_not_running(db, "cve_fetch")
     ctx = request_context(request)
+    start_iso = start_dt.isoformat()
+    end_iso = end_dt.isoformat()
+
+    queued_jobs = ["cve_fetch"]
     aps_id = enqueue("cve_fetch", triggered_by=user.username,
-                     start=payload.start, end=payload.end)
+                     start=start_iso, end=end_iso)
+    if payload.include_watchlist and not is_running(db, "watchlist_fetch"):
+        try:
+            enqueue("watchlist_fetch", triggered_by=user.username, start=start_iso)
+            queued_jobs.append("watchlist_fetch")
+        except Exception:
+            pass
+    if payload.include_github and not is_running(db, "ghsa_fetch"):
+        try:
+            enqueue("ghsa_fetch", triggered_by=user.username, start=start_iso)
+            queued_jobs.append("ghsa_fetch")
+        except Exception:
+            pass
+    if payload.run_match_scan and not is_running(db, "match_scan"):
+        try:
+            enqueue("match_scan", triggered_by=user.username)
+            queued_jobs.append("match_scan")
+        except Exception:
+            pass
+
     write_audit(db, user_id=user.id, actor_username=user.username,
                 action="job.backfill", resource_type="job", resource_id=aps_id,
-                details={"start": payload.start, "end": payload.end},
+                details={"start": start_iso, "end": end_iso, "jobs": queued_jobs},
                 ip_address=ctx["ip"], user_agent=ctx["user_agent"])
     db.commit()
     return ScanNowResponse(
         queued=True, apscheduler_job_id=aps_id,
-        message=f"Backfill queued for {payload.start} → {payload.end}.",
+        message=f"Backfill queued ({', '.join(queued_jobs)}) for {payload.start} → {payload.end}.",
     )
 
 
@@ -166,6 +208,14 @@ def cancel_running(
     will complete its current step in the background. But the UI will
     immediately reflect "cancelled" status and the global pill will clear.
     """
+    if job_name not in ALLOWED_JOBS:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Unknown job: {job_name}. Allowed: {sorted(ALLOWED_JOBS)}",
+        )
+    if job_name != "manual_scan" and user.role not in ("admin", "superadmin"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin role required to cancel background jobs")
+
     ctx = request_context(request)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     rows = (
@@ -181,13 +231,18 @@ def cancel_running(
     # Also cancel any sub-jobs that were spawned by this scan (they have their own
     # job_runs rows and won't stop unless their own row is marked failed).
     if rows and job_name == "manual_scan":
+        from sqlalchemy import or_
+        parent_ids = [r.id for r in rows]
         earliest = min(r.started_at for r in rows)
         sub_rows = (
             db.query(JobRun)
             .filter(
                 JobRun.job_name != "manual_scan",
                 JobRun.status == "running",
-                JobRun.started_at >= earliest,
+                or_(
+                    JobRun.parent_run_id.in_(parent_ids),
+                    JobRun.started_at >= earliest,
+                ),
             )
             .all()
         )
@@ -198,24 +253,31 @@ def cancel_running(
     else:
         sub_rows = []
 
+    # Also remove any pending APScheduler entries for the same job_name family
+    # so a queued-but-not-yet-running scan doesn't fire after cancel.
+    queued_cancelled = 0
+    sp = db.begin_nested()
+    try:
+        del_res = db.execute(
+            text("DELETE FROM apscheduler_jobs WHERE id LIKE :p ESCAPE '\\'"),
+            {"p": f"manual-{_like_escape(job_name)}-%"},
+        )
+        queued_cancelled = max(int(del_res.rowcount or 0), 0)
+        sp.commit()
+    except Exception:
+        sp.rollback()
+    total_cancelled = len(rows) + len(sub_rows) + queued_cancelled
+
     write_audit(db, user_id=user.id, actor_username=user.username,
                 action="job.cancel", resource_type="job", resource_id=job_name,
-                details={"cancelled_count": len(rows) + len(sub_rows)},
+                details={"cancelled_count": total_cancelled},
                 ip_address=ctx["ip"], user_agent=ctx["user_agent"])
     db.commit()
 
-    # Also remove any pending APScheduler entries for the same job_name family
-    # so a queued-but-not-yet-running scan doesn't fire after cancel.
-    db.execute(
-        text("DELETE FROM apscheduler_jobs WHERE id LIKE :p"),
-        {"p": f"manual-{job_name}-%"},
-    )
-    db.commit()
-
     return CancelResponse(
-        cancelled=len(rows),
+        cancelled=total_cancelled,
         note=("In-flight HTTP/DB calls finish in the background; UI will clear."
-              if rows else "No running jobs found."),
+              if total_cancelled else "No running jobs found."),
     )
 
 
@@ -251,4 +313,7 @@ def latest_run(
         "triggered_by": row.triggered_by,
         "new_vulnerabilities": notif.new_vulnerabilities if notif else None,
         "new_intel": notif.new_intel if notif else None,
+        "escalated_vulnerabilities": notif.escalated_vulnerabilities if notif else None,
+        "new_kev_matches": notif.new_kev_matches if notif else None,
+        "new_advisories": notif.new_advisories if notif else None,
     }

@@ -27,6 +27,7 @@
     3. [API — Core Routes (auth, assets, CVEs, matches)](#auth-dependencies-depspy)
     4. [API — Extended Routes & Server-Rendered Pages](#dashboard-backendappapidashboardpy)
     5. [CVE↔Asset Matching Engine](#cveasset-matching-engine)
+       - [CNA-Native Version Matching (cna_match.py)](#cna-native-version-matching-cna_matchpy) — new fallback for CVEs NVD never gave CPE data
     6. [External API Clients](#external-api-clients)
     7. [Platform Services](#platform-services)
     8. [Background Jobs](#background-jobs)
@@ -328,8 +329,8 @@ place a migration adds a constraint or index the SQLAlchemy model itself never d
 | `audit_log` | one row per privileged/mutating action | Append-only security audit trail (by convention, not DB enforcement) |
 
 **Canonical vocabularies** (see [§10.2](#database-models) for the exact drift between what's seeded and what code actually uses):
-- `asset_cve_matches.status`: `open → {wip | mitigated | false_positive | accepted_risk}` (the seeded taxonomy still lists a `needs_review` status value that code never actually assigns — the real "needs review" signal lives in the separate `needs_review_reason` text column).
-- `asset_cve_matches.match_type`: `cpe_match | vendor_product_match | component_cpe_match` (the third value has no taxonomy row at all).
+- `asset_cve_matches.status`: matcher-managed `open ⇄ needs_review` (the matcher flips a row between these two automatically as corroborating match data changes on rescan) → human-triaged `{wip | mitigated | false_positive | accepted_risk}` once an analyst acts on it, at which point the matcher never touches `status` again. `needs_review` is now a real, actively-assigned status value — not just a taxonomy label — as of the CNA-matching pass; see [§10.5](#cveasset-matching-engine).
+- `asset_cve_matches.match_type`: `cpe_match | vendor_product_match | component_cpe_match | cna_version_match` (`component_cpe_match` still has no taxonomy row; `cna_version_match` was seeded by `0034_cna_version_match.py`).
 - `job_runs.status`: `running → {success | partial | failed}`.
 
 ---
@@ -442,6 +443,26 @@ No component writes a secret value into a log line, a CSV export, or an email/no
   `default="Asia/Kolkata"`, matching what every seeded job actually uses — removes the landmine for
   any future code path that constructs a `ScheduleConfig()` without an explicit `timezone=`. See
   [§10.2](#database-models).
+- **Fixed — CNA-native version matching no longer bleeds across parallel maintenance branches.**
+  `cna_match.py`'s fallback matcher (new this pass — see [§10.5](#cveasset-matching-engine)) used to
+  treat any one parallel branch's fix-version cutoff (e.g. the Linux kernel's 5.10.x/6.1.x/6.18.x
+  LTS lines, each independently bounded in the same CVE's data) as applying to every branch,
+  producing confirmed false positives on real assets. `_detect_branch_lowers()` now requires the
+  asset's own major.minor to match the specific branch a range claims to bound before trusting it.
+- **Known, unfixed limitation — CPE-prefix truncation loses `sw_edition`, conflating distinct
+  product editions.** `cpe_prefix_from_full()` (`cpe_service.py:47-52`) truncates every CPE to just
+  the `vendor:product` prefix (the first 5 colon-fields), discarding `sw_edition`/`target_sw`/
+  `target_hw` — so NVD's `scylla:open_source` and `scylla:enterprise` CPE editions collapse into one
+  indistinguishable prefix. Found live: `CVE-2022-29240` is a confirmed false positive on a real
+  ScyllaDB asset (`scylla 6.1.0`), currently sitting as `status='mitigated'` (implying possibly-
+  wasted remediation effort) — the CVE only concerns the Enterprise edition, whose old calendar
+  versioning (`2020.1.14`) is incompatible with the modern `6.1.0` line, but numeric comparison
+  alone makes `6 < 2020` "match" a 2022 CVE that predates the 6.x line's existence entirely. This is
+  systemic, not a one-off: 69 CVE+CPE-prefix combinations in the cache use `sw_edition` to
+  distinguish otherwise-identical products this way, most notably `canonical:ubuntu_linux` (ESM vs.
+  LTS editions — directly relevant to tracked Ubuntu assets, though the 4 currently-affected matches
+  happen to use exact-version matching where edition doesn't change the outcome) and `gitlab:gitlab`
+  (Enterprise vs. Community). Deliberately left unfixed pending a decision on scope.
 
 ---
 
@@ -900,7 +921,7 @@ No `__table_args__`. Indexes `ix_ghsa_cache_severity`, `ix_ghsa_cache_published_
 | `mitigated_by` | `String(50)` | nullable | — | `match.py:35` |
 | `mitigation_method` | `Text` | nullable | — | `match.py:36` |
 | `notes` | `Text` | nullable | — | `match.py:37` |
-| `needs_review_reason` | `Text` | nullable | — | free text populated when the matcher couldn't cleanly parse a version bound (`match.py:38`) — this is where "needs review" actually lives; see below |
+| `needs_review_reason` | `Text` | nullable | — | free text populated when the matcher couldn't cleanly determine a match (`match.py:38`) — carries the human-readable "why", while `status` itself now separately carries the real needs-review *state* (`status="needs_review"`, matcher-assigned); see below |
 
 **`__table_args__`**: `UniqueConstraint("asset_id","cve_id","asset_version_history_id", name="uq_asset_cve_history")` plus, as of this pass, an explicit `Index("uix_asset_cve_active", "asset_id", "cve_id", unique=True, postgresql_where=text("asset_version_history_id IS NULL"))` (`match.py`).
 
@@ -916,7 +937,7 @@ but the SQLAlchemy model had no representation of it at all — anyone reading o
 
 **FK `ondelete` gap → real operational hazard**: because `cve_id`'s FK has no `ondelete` clause (`match.py:25-27`, `0001:146-151`), deleting a `cve_cache` row that still has matches raises a foreign-key violation and aborts the whole statement. `backend/app/jobs/scan_now.py:129-152` (`_cleanup_outdated_watchlist_cves`) is safe — it guards its `DELETE` with `~matched_exists` (a `NOT EXISTS` anti-join against `AssetCVEMatch`, `scan_now.py:137-149`). But `backend/app/jobs/retention_cleanup.py:58-65` (the `retention.old_cve_days` path, seeded 0 = disabled by `0014_retention_split_settings.py:22-24` with the comment `"0 = disabled. Use with caution."`) issues `DELETE FROM cve_cache WHERE last_modified_date < :c` with **no matched-row exclusion at all**. If an operator sets `retention.old_cve_days > 0` and any surviving old CVE still has an open/wip/mitigated match, that single `DELETE` statement will fail atomically on the FK constraint (Postgres aborts the entire statement, not just the offending row), silently breaking the whole retention job on every run until the operator either disables the setting again or manually clears the matches.
 
-**Status/type vocabulary drift** (flagged): the seeded `taxonomy_value` rows for `match_status` are `open, needs_review, mitigated, false_positive, accepted_risk` (`0002_seed_defaults.py:180-184`), but the actual runtime status set enforced in the API is `VALID_STATUSES = {"open","wip","mitigated","false_positive","accepted_risk"}` (`backend/app/api/matches.py:61`) — **`wip` replaces `needs_review` in code but no migration ever updated the taxonomy seed row**: `needs_review` is now an orphaned taxonomy label (never assignable as a real `status` value — the matcher always writes `status="open"`, `matcher.py:335,340,367`, and stashes the actual "needs review" signal in the separate `needs_review_reason` text column, `matcher.py:527`), while `wip` has no taxonomy row at all. Similarly, `match_type` taxonomy seeds only `cpe_match`/`vendor_product_match` (`0002:190-191`), but `matcher.py:459` emits a third value, `"component_cpe_match"` (for `assets.secondary_cpes` matches, `matcher.py:448-460`), which also has no taxonomy row.
+**Status/type vocabulary drift** (partially fixed): the seeded `taxonomy_value` rows for `match_status` are `open, needs_review, mitigated, false_positive, accepted_risk` (`0002_seed_defaults.py:180-184`), but the actual runtime status set enforced in the API is `VALID_STATUSES = {"open","wip","mitigated","false_positive","accepted_risk"}` (`backend/app/api/matches.py:62`) — `wip` has no equivalent seed row in `match_status` at all, and no human-facing API route can ever set `status="needs_review"` (`VALID_STATUSES` still excludes it; `matches.py`'s single/bulk update routes both 422 on it). **What's changed**: `needs_review` is no longer an orphaned label — the matcher itself now actively writes `status="needs_review"` (never through the API, only through `matcher.py`'s evaluators and `persist_outcomes`, see [§10.5](#cveasset-matching-engine)) whenever a CVE's applicability to an asset is ambiguous, and flips a row back to `status="open"` automatically once a rescan resolves the ambiguity — so the seeded `"Needs Review"` taxonomy label (`0002_seed_defaults.py:181`) now describes a real, live status rather than a vestigial one. `wip`'s missing taxonomy row remains an unrelated, still-open gap. Similarly, `match_type` taxonomy seeds only `cpe_match`/`vendor_product_match` (`0002:190-191`); `matcher.py:318` (`_evaluate_prefix`'s `match_type` param, used from the secondary-CPE loop) still emits `"component_cpe_match"` with no taxonomy row, but the newest match type, `"cna_version_match"` (`matcher.py:39,416`, the CNA-fallback path — see [§10.5](#cveasset-matching-engine)), *was* seeded on introduction (`0034_cna_version_match.py:39-43`).
 
 **No `relationship()`** to `Asset` or `CVECache` — all joins are done manually via `db.query(AssetCVEMatch).join(...)` / raw filters (e.g. `matcher.py:488-528`, `tracked.py:96-157`), not ORM navigation.
 
@@ -1153,7 +1174,7 @@ Used directly in `assets.py` (`list_assets`, `_filters.py` import at `assets.py:
 
 ### `IntelFilterParams` dataclass
 
-(`_intel.py:28-47`)
+(`_intel.py:28-48`)
 ```python
 since: Optional[date] = None
 all_time: bool = False
@@ -1165,7 +1186,9 @@ epss_min: Optional[float] = None
 changed_only: bool = False
 new_only: bool = False
 exclude_unknown: bool = True
+needs_review_only: bool = False
 ```
+`needs_review_only` (`_intel.py:48`) is the newest field — see the exclusive-mode branch in `build_intel_query()` below. Unlike every other field here, it isn't composable with the rest: setting it short-circuits the whole filter chain.
 The `kev` field's docstring spells out a normalization the module performs on behalf of callers with differing input shapes: "News uses `kev_only: bool`... export uses `kev: Optional[bool]` where False means 'exclude KEV'. We normalise to a single `Optional[bool]` here: None = any, True = KEV only, False = non-KEV only" (`_intel.py:32-36`), bridged via a (not shown here) `IntelFilterParams.from_news_kev_only(...)` helper referenced in the docstring.
 
 ### `default_since()`
@@ -1182,20 +1205,32 @@ def build_intel_query(db: Session, user: User, params: IntelFilterParams) -> tup
 ```
 (`_intel.py:57-111`) Returns `(query, effective_since)`; `effective_since` is surfaced to callers for the `since` field in stats responses (`_intel.py:62-63`).
 
-Exact filter order (documented as intentionally matching "the original news endpoint exactly so we don't introduce SQL-plan drift between the two views", `_intel.py:68-69`):
-1. Base predicate: `CVECache.is_rejected.is_(False)` (`_intel.py:71`).
-2. **Date-window skip logic**: `skip_window = params.all_time or bool(params.q) or bool(params.watchlist) or params.changed_only or params.new_only` (`_intel.py:75-81`) — any targeted query bypasses the default lookback window entirely so, per the inline comment, "a `?q=log4j` finds matches outside the default 90-day window" (`_intel.py:73-74`). `effective_since = None if skip_window else (params.since or default_since())` (`_intel.py:82`); when set, filters `CVECache.published_date >= datetime.combine(effective_since, datetime.min.time())` (`_intel.py:83-86`).
-3. `exclude_unknown` (default `True`): filters `CVECache.severity.isnot(None)` (`_intel.py:88-89`) — CVEs NVD hasn't scored yet are hidden from the feed by default.
-4. `epss_min`: `CVECache.epss_score >= params.epss_min` when not `None` (`_intel.py:90-91`).
-5. Free-text search: `apply_text_search(qry, [CVECache.cve_id, CVECache.description], params.q)` — default `sep=";"` (`_intel.py:92`).
-6. Watchlist search: a **second, independent** `apply_text_search` call over the same two columns but with `params.watchlist` and `sep=","` (`_intel.py:93`) — note both `q` and `watchlist` are ANDed together (two separate `.filter()`-producing calls chained on `qry`), each internally OR-combining its own terms.
-7. Ignored-CVE exclusion: `CVECache.cve_id.notin_(ignored_cves_subquery(user, db))` (`_intel.py:94`) — always applied, unconditionally, for every request regardless of other filters.
-8. `severity`: exact match against `params.severity.upper()` (`_intel.py:96-97`).
-9. `kev`: `is True` → `CVECache.is_kev.is_(True)`; `is False` → `CVECache.is_kev.is_(False)`; `None` → no filter (`_intel.py:98-101`).
-10. `changed_only`: `CVECache.any_field_changed_at >= utc_naive_now() - timedelta(days=7)` — hardcoded 7-day window, not config-driven (`_intel.py:102-105`).
-11. `new_only`: `CVECache.first_cached_at >= utc_naive_now() - timedelta(hours=24)` — hardcoded 24-hour window, also not config-driven (`_intel.py:106-109`) — note this is a *different* "new" concept and window than `matches.py`'s `ui.new_match_window_hours` (default 168h/7d), which measures `AssetCVEMatch.detected_at` rather than `CVECache.first_cached_at`; the two "new" badges in the product (news feed vs. vulnerabilities/matches table) are independently defined and not kept in sync by any shared constant.
+Exact filter order (documented as intentionally matching "the original news endpoint exactly so we don't introduce SQL-plan drift between the two views", `_intel.py:69-70`):
+1. Base predicate: `CVECache.is_rejected.is_(False)` (`_intel.py:72`).
+2. **Ignored-CVE exclusion**: `CVECache.cve_id.notin_(ignored_cves_subquery(user, db))` (`_intel.py:73`) — moved to run immediately after the base predicate (it used to run much later, alongside the other content filters) specifically so it also applies inside the exclusive `needs_review_only` branch below; a CVE the user has explicitly dismissed is excluded from the Needs Review queue too, not just the normal feed.
+3. **`needs_review_only` exclusive-mode short-circuit** (`_intel.py:75-88`, new this pass): when set, returns immediately —
+   ```python
+   nr_cve_ids = (
+       db.query(AssetCVEMatch.cve_id)
+       .filter(AssetCVEMatch.status == "needs_review")
+       .scalar_subquery()
+   )
+   return qry.filter(CVECache.cve_id.in_(nr_cve_ids)), None
+   ```
+   Every filter below (date window, `exclude_unknown`, `epss_min`, `q`, `watchlist`, `severity`, `kev`, `changed_only`, `new_only`) is **structurally unreachable** in this branch, not merely left unset — the `return` happens before any of that code runs. This is deliberate: `needs_review_only` is an exclusive mode, not a composable filter like `kev_only`. Mixing it with the other filters was explicitly considered and rejected during design — an analyst working the "why can't the matcher tell" queue needs it exhaustive regardless of date/severity/watchlist, and layering normal content filters on top would silently hide items from a queue that's supposed to be complete.
+4. **Date-window skip logic**: `skip_window = params.all_time or bool(params.q) or bool(params.watchlist) or params.changed_only or params.new_only` (`_intel.py:92-98`) — any targeted query bypasses the default lookback window entirely so, per the inline comment, "a `?q=log4j` finds matches outside the default 90-day window" (`_intel.py:90-91`). `effective_since = None if skip_window else (params.since or default_since())` (`_intel.py:99`); when set, filters `CVECache.published_date >= datetime.combine(effective_since, datetime.min.time())` (`_intel.py:100-103`).
+5. `exclude_unknown` (default `True`): filters `CVECache.severity.isnot(None)` (`_intel.py:105-106`) — CVEs NVD hasn't scored yet are hidden from the feed by default.
+6. `epss_min`: `CVECache.epss_score >= params.epss_min` when not `None` (`_intel.py:107-108`).
+7. Free-text search: `apply_text_search(qry, [CVECache.cve_id, CVECache.description], params.q)` — default `sep=";"` (`_intel.py:109`).
+8. Watchlist search: a **second, independent** `apply_text_search` call over the same two columns but with `params.watchlist` and `sep=","` (`_intel.py:110`) — note both `q` and `watchlist` are ANDed together (two separate `.filter()`-producing calls chained on `qry`), each internally OR-combining its own terms.
+9. `severity`: exact match against `params.severity.upper()` (`_intel.py:112-113`).
+10. `kev`: `is True` → `CVECache.is_kev.is_(True)`; `is False` → `CVECache.is_kev.is_(False)`; `None` → no filter (`_intel.py:114-117`).
+11. `changed_only`: `CVECache.any_field_changed_at >= utc_naive_now() - timedelta(days=7)` — hardcoded 7-day window, not config-driven (`_intel.py:118-121`).
+12. `new_only`: `CVECache.first_cached_at >= utc_naive_now() - timedelta(hours=24)` — hardcoded 24-hour window, also not config-driven (`_intel.py:122-125`) — note this is a *different* "new" concept and window than `matches.py`'s `ui.new_match_window_hours` (default 168h/7d), which measures `AssetCVEMatch.detected_at` rather than `CVECache.first_cached_at`; the two "new" badges in the product (news feed vs. vulnerabilities/matches table) are independently defined and not kept in sync by any shared constant.
 
 No ordering/pagination is applied here — callers (`news.py`/`export.py`) append `.order_by()`/`.offset()`/`.limit()` themselves; `build_intel_query` only returns the filtered `Query` object.
+
+**Consumers of `needs_review_only`**: `news.py`'s `news_stats`/`list_news` (see below), `export.py`'s `export_intel`, and `watchlist.py`'s `bulk_ignore_by_filter` all accept and forward it — maintaining the same "what's on screen = what you export/ignore" contract this module's docstring describes for every other filter (`_intel.py:3-7`).
 
 ---
 
@@ -1523,6 +1558,14 @@ def _apply_q_filter(qry, q: Optional[str])
 
 (`matches.py:596-631`) CSRF-protected. 404 `"Match not found"` if missing (`matches.py:607-608`). Captures `before = {status, mitigation_method, notes}` (`matches.py:610`). If `payload.status` truthy: validates against `VALID_STATUSES` (422 `f"Invalid status: {payload.status}"` if not, `matches.py:612-614`), sets `m.status`, and — identically to the bulk path — stamps `mitigated_date`/`mitigated_by` **only** when the new status is exactly `"mitigated"` (`matches.py:615-618`); note there is no corresponding *un*-stamp when a match moves *away* from `mitigated` to another status — `mitigated_date`/`mitigated_by` are sticky historical fields once set. `mitigation_method`/`notes` patched independently via `is not None` guards (empty string is a valid explicit clear) (`matches.py:619-622`). Audit `action="match.update"`, `details={"before", "after", "cve_id": m.cve_id, "asset_id": m.asset_id}` (`matches.py:625-629`) — unlike the bulk path, the single-match audit includes the affected `cve_id`/`asset_id` directly since there's exactly one to name.
 
+### `needs_review` exclusion — Vulnerabilities page vs. Intel page (new this pass)
+
+`needs_review` matches used to be reachable on the Vulnerabilities page only via the "All" status filter, indistinguishable there from confirmed findings — an ambiguous, matcher-can't-tell result sitting in the same list as a real, asset-confirmed vulnerability. Now the Vulnerabilities page **never** shows them, under any filter including "All"; they're surfaced instead on the Intel page's exclusive "Needs Review" toggle (see the News/`_intel.py` sections above).
+
+Four endpoints — `matches_stats` (`matches.py:210-289`), `list_matches_by_cve` (`matches.py:292-423`, inside its `_base_qry()` closure), `all_match_ids` (`matches.py:428-461`), and the CSV `export_matches` (`matches.py:496-531`) — all unconditionally add `qry.filter(AssetCVEMatch.status != "needs_review")` (`matches.py:245`, `331`, `460`, `531` respectively) **before** applying any `status_filter`, so even an explicit `?status=` value can't bring one back. Verified live: with "All" selected, 512 `needs_review` rows are excluded from every one of these four endpoints, dropping the total match count from 6,208 to 5,696.
+
+`GET /api/matches` (`list_matches`, `matches.py:107-173`) is the one deliberate exception — it has **no** such filter, so `needs_review` rows remain visible there under "All statuses." This is intentional, not an inconsistency: `list_matches` is used only by the asset-detail page's per-asset match table (`asset_detail.js`), where the existing triage workflow depends on seeing every match — including ambiguous ones — for that specific asset.
+
 ### Cross-references
 
 - `app.services.audit_service.write_audit` on every mutating route (`list_matches`/`stats`/`by-cve`/`all-ids`/`export` are all read-only and unaudited).
@@ -1580,18 +1623,22 @@ Config keys read in this file: `ui.new_match_window_hours` (`dashboard.py:128`),
 
 ## News / CVE Intelligence Feed (`backend/app/api/news.py`)
 
-Router prefix `/api/news` (`news.py:19`). Both endpoints require `current_user` (`news.py:87,133`). This module is a thin shim over the shared `app.api._intel` pipeline — its entire filter-composition logic lives there, not here.
+Router prefix `/api/news` (`news.py:19`). Both endpoints require `current_user` (`news.py:96,143`). This module is a thin shim over the shared `app.api._intel` pipeline — its entire filter-composition logic lives there, not here.
 
-- `NewsItem(UTCModel)` (`news.py:22-35`) — exposes the full `CVECache` row shape (`cvss_v3_score`, `cvss_v3_vector`, `cwe_ids`, `first_cached_at`, `epss_score`/`epss_percentile`, `any_field_changed_at`) via `UTCModel` so all datetime fields serialize with a `Z` suffix (`utils/schemas.py:10-26`).
-- Back-compat re-exports (`news.py:49-57`): `_default_since()` wraps `default_since()`; `_watchlist_filter(qry, watchlist)` wraps `apply_text_search(qry, [cve_id, description], watchlist, sep=",")`. Comment states these exist because `watchlist.py`'s `bulk_ignore_by_filter` imports them directly (`news.py:50-51`).
-- `_params(...)` (`news.py:60-71`) is the bridge from News's `kev_only: bool` query param to the canonical `IntelFilterParams.kev: Optional[bool]` — `kev=(True if kev_only else None)`, i.e. News can never explicitly request "non-KEV only" (`kev=False`); only export.py's `kev` alias can.
+- `NewsItem(UTCModel)` (`news.py:28-42`) — exposes the full `CVECache` row shape (`cvss_v3_score`, `cvss_v3_vector`, `cwe_ids`, `first_cached_at`, `epss_score`/`epss_percentile`, `any_field_changed_at`) via `UTCModel` so all datetime fields serialize with a `Z` suffix (`utils/schemas.py:10-26`), plus `needs_review_matches: Optional[list[NeedsReviewMatchOut]] = None` (`news.py:42`, new — see below).
+- `NeedsReviewMatchOut` (`news.py:22-25`): `{asset_id: int, asset_label: str, reason: Optional[str]}` — the "Needs Review" view's per-asset payload, new this pass.
+- Back-compat re-exports (`news.py:58-64`): `_default_since()` wraps `default_since()`; `_watchlist_filter(qry, watchlist)` wraps `apply_text_search(qry, [cve_id, description], watchlist, sep=",")`. Comment states these exist because `watchlist.py`'s `bulk_ignore_by_filter` imports them directly (`news.py:56-57`).
+- `_params(...)` (`news.py:67-79`) is the bridge from News's `kev_only: bool` query param to the canonical `IntelFilterParams.kev: Optional[bool]` — `kev=(True if kev_only else None)`, i.e. News can never explicitly request "non-KEV only" (`kev=False`); only export.py's `kev` alias can. Also forwards the new `needs_review_only: bool = False` param straight through to `IntelFilterParams` (`news.py:70,78`).
 
-**`GET /api/news/stats` → `NewsStats`** (`news.py:74-115`)
-- Builds the query via `build_intel_query(db, user, _params(...))` (`news.py:89-92`), then groups `(severity, is_kev)` with `count()` (`news.py:93-96`); folds into `critical/high/medium/low/kev` counters, uppercasing severity with `UNKNOWN` fallback (`news.py:98-106`).
-- `since` in the response reflects `effective_since` returned by `build_intel_query` — `None` whenever the window was skipped (targeted query, `all_time`, etc; see `_intel.py:75-82`).
+**`GET /api/news/stats` → `NewsStats`** (`news.py:82-124`)
+- `needs_review_only: bool = Query(default=False)` (`news.py:94`) is accepted and forwarded into `_params(...)` (`news.py:98-101`) like every other filter — with `needs_review_only=True`, `build_intel_query`'s exclusive-mode branch means the returned severity/KEV counts describe the Needs Review queue instead of the normal feed.
+- Builds the query via `build_intel_query(db, user, _params(...))` (`news.py:98-101`), then groups `(severity, is_kev)` with `count()` (`news.py:102-106`); folds into `critical/high/medium/low/kev` counters, uppercasing severity with `UNKNOWN` fallback (`news.py:110-115`).
+- `since` in the response reflects `effective_since` returned by `build_intel_query` — always `None` in `needs_review_only` mode, same as any other targeted query (see `_intel.py:75-88`).
 
-**`GET /api/news` → `Page[NewsItem]`** (`news.py:118-152`)
-- Same `build_intel_query` call, then a **single query with a window-function total**: `func.count().over().label("_total")` selected alongside `CVECache` (`news.py:139-141`) — avoids a separate `COUNT(*)` round trip for pagination. Ordered `published_date.desc().nullslast()`, `offset/limit` (`news.py:142-144`). `total` is read off row 0's second column, defaulting to 0 if the page is empty (`news.py:147`).
+**`GET /api/news` → `Page[NewsItem]`** (`news.py:127-190`)
+- `needs_review_only: bool = Query(default=False)` (`news.py:139`), forwarded the same way (`news.py:145-148`).
+- Same `build_intel_query` call, then a **single query with a window-function total**: `func.count().over().label("_total")` selected alongside `CVECache` (`news.py:149-155`) — avoids a separate `COUNT(*)` round trip for pagination. Ordered `published_date.desc().nullslast()`, `offset/limit` (`news.py:152-154`). `total` is read off row 0's second column, defaulting to 0 if the page is empty (`news.py:157`).
+- **`needs_review_matches` population — one extra keyed query, opt-in only** (`news.py:160-178`): when (and only when) `needs_review_only` is set and the page returned any rows, a single extra query joins `AssetCVEMatch` + `Asset` filtered to just this page's CVE ids **and** `status == "needs_review"` (`news.py:163-171`), builds an `asset_label` the same way `matches.py`/`dashboard.py`/`export.py` do (`"{vendor} {product} {version_friendly}" + " @ {hostname}"`, `news.py:173-175`), and groups the results into a `dict[cve_id, list[NeedsReviewMatchOut]]` (`news.py:176-178`). Each returned `NewsItem` only gets `needs_review_matches` populated `if needs_review_only` (`news.py:183-184`) — on the default feed this dict-building code never runs at all, zero extra query cost.
 
 Config keys: none read directly in `news.py` — `default_since()` (called via `_default_since`) reads `display.default_news_window_days` inside `_intel.py:53`.
 
@@ -1645,7 +1692,7 @@ Router prefix `/api/watchlist` (`watchlist.py:20`). All mutating endpoints depen
 - Body: `cve_ids: list[str]` (1-200 items, `Field(min_length=1,max_length=200)`, `watchlist.py:163`). Diffs against already-ignored in one query (`watchlist.py:206-209`), inserts only new ones, audits `watchlist.cve.bulk_ignore` with `details={count, sample: new_ids[:10]}` (`watchlist.py:214-218`).
 
 **`POST /api/watchlist/ignore/bulk-filter` → `{ignored, truncated, max_per_request}`, 200** (`watchlist.py:223-291`)
-- Docstring: "Ignore all CVEs matching the current Intel feed filters... operators expect 'ignore what's on screen'" — explicitly reuses `build_intel_query` "so the same URLSearchParams the feed builds can be POSTed verbatim" (`watchlist.py:240-246`).
+- Docstring: "Ignore all CVEs matching the current Intel feed filters... operators expect 'ignore what's on screen'" — explicitly reuses `build_intel_query` "so the same URLSearchParams the feed builds can be POSTed verbatim" (`watchlist.py:240-246`). Also accepts and forwards `needs_review_only: bool = False` (`watchlist.py:236,264`), so "ignore all matching CVEs" is available from the Needs Review view too, subject to the same exclusive-mode short-circuit described in `_intel.py`.
 - Parses `since` manually (`date.fromisoformat`), raising `422` on a bad date only when `all_time` is false (`watchlist.py:250-258`).
 - `MAX_BULK = 10_000` (`watchlist.py:270`) hard cap, with comment: "so a permissive filter can't OOM the worker by pulling hundreds of thousands of CVE IDs into memory" (`watchlist.py:268-269`).
 - Excludes already-ignored CVEs via a `scalar_subquery()` before the `.limit(MAX_BULK)` (`watchlist.py:272-274`) — the cap applies to *newly* ignored rows, not the raw filter match count. `truncated = len(cve_ids) >= MAX_BULK` (`watchlist.py:277`). Audit includes the full filter dict (`watchlist.py:284-289`).
@@ -1676,7 +1723,7 @@ Router prefix `/api/export` (`export.py:21`). `EXPORT_LIMIT = 10000` (`export.py
 
 **`GET /api/export/intel` → CSV `text/csv`** (`export.py:42-101`)
 - Two mutually exclusive modes: if `ids` is given (comma-separated CVE IDs, ≤5000 chars), export exactly those rows via `cve_id.in_(...)` — no filter pipeline, no `EXPORT_LIMIT` truncation flag applies to this path in practice since it's an explicit id list (`export.py:59-62`).
-- Otherwise, delegates to `build_intel_query`; comment: "Filter pipeline must match /api/news exactly — operators export 'what's on screen'. changed_only / new_only used to be silently dropped here (B10); they go through build_intel_query now" (`export.py:64-66`) — a fixed historical bug referenced by ticket ID.
+- Otherwise, delegates to `build_intel_query`; comment: "Filter pipeline must match /api/news exactly — operators export 'what's on screen'. changed_only / new_only used to be silently dropped here (B10); they go through build_intel_query now" (`export.py:64-66`) — a fixed historical bug referenced by ticket ID. Also accepts and forwards `needs_review_only: bool = Query(default=False)` (`export.py:56,82`) into `IntelFilterParams` — the same "screen = export" contract extends to the Intel page's Needs Review toggle.
 - KEV normalization (`export.py:68-76`): `kev_only` (bool, aligned with News) takes precedence; the legacy `kev: Optional[bool]` query param is a "back-compat alias... only consulted when kev_only was not explicitly set."
 - Query ordered `published_date.desc()` (no `nullslast()` here, unlike `news.py`), capped at `EXPORT_LIMIT` (`export.py:84`).
 - **Exact column order**: `["CVE ID", "Severity", "CVSS v3 Score", "EPSS Score", "EPSS Percentile", "KEV", "Published Date", "Description"]` (`export.py:86-87`). Row formatting: EPSS score/percentile formatted `f"{v:.4f}"` or empty string if falsy/`None` (`export.py:93-94` — note `0.0` also renders as `""` since the check is `if r.epss_score` not `is not None`); `KEV` rendered as literal `"Yes"/"No"` strings (`export.py:95`); description newlines replaced with spaces and truncated to 500 chars (`export.py:97`). Filename `cve_intel_{date.today()}.csv` (`export.py:101`).
@@ -1958,17 +2005,17 @@ class _PlainAsset(NamedTuple):
     product: Optional[str]
 ```
 
-A `MatchOutcome` dataclass (`matcher.py:35-42`) is the evaluator's sole output shape:
+A `MatchOutcome` dataclass (`matcher.py:36-42`) is the evaluator's sole output shape:
 ```python
 @dataclass
 class MatchOutcome:
     cve_id: str
-    match_type: str            # "cpe_match" or "vendor_product_match"
+    match_type: str            # "cpe_match" | "vendor_product_match" | "component_cpe_match" | "cna_version_match"
     confidence: str            # "high" | "medium" | "low"
     status: str                # "open" | "needs_review"
     reason: Optional[str]      # populated when status == needs_review
 ```
-**Gotcha:** the type comment on `match_type` is stale — a third value, `"component_cpe_match"`, is produced by `_evaluate_prefix` when called from the secondary-CPE loop (`matcher.py:459`) and is never mentioned here. More importantly, the `status` comment claims two possible values, but (see confidence/status rules below) **no code path ever actually assigns `"needs_review"` to `.status`** — it's always the literal `"open"`.
+**Fixed — both the `match_type` and `status` comments are now accurate.** The `match_type` comment used to list only two values, silently omitting the `"component_cpe_match"` value `_evaluate_prefix` produces from the secondary-CPE loop (`matcher.py:318`); it now lists all four values in use, including the newest, `"cna_version_match"` (the CNA-fallback path, `matcher.py:416`, see the new CNA-Native Version Matching section below). The `status` comment's two values are also now both real: `"needs_review"` is genuinely assigned by every evaluator (`_evaluate_prefix`, `_evaluate_vendor_product`, `_evaluate_cna`) when their underlying result is `"needs_review"` rather than `"match"` — this used to always collapse to the literal `"open"` regardless of result; see the confidence/status rules below for the exact per-evaluator logic and `persist_outcomes` for how an existing row's `status` gets flipped between the two on rescan.
 
 `_AssetVersion` (`matcher.py:61-80`) caches one parse of the asset's version so it isn't re-parsed per CVE/cpeMatch:
 ```python
@@ -2132,21 +2179,33 @@ Key semantics:
 
 Two evaluator functions turn `evaluate_cve_for_asset` results into `MatchOutcome`s — this is the single source of truth the docstring at `matcher.py:301-307` calls out explicitly ("Adding a confidence tier... only needs to happen in one place").
 
-`_evaluate_prefix` (`matcher.py:310-342`), used for both the asset's primary CPE and each secondary/component CPE:
+`_evaluate_prefix` (`matcher.py:312-344`), used for both the asset's primary CPE and each secondary/component CPE:
 ```python
 if result == "match":
-    outcomes.append(MatchOutcome(cve_id=cve.cve_id, match_type=match_type, confidence="high", status="open", reason=reason))
+    outcomes.append(MatchOutcome(
+        cve_id=cve.cve_id, match_type=match_type,
+        confidence="high", status="open", reason=reason,
+    ))
 elif result == "needs_review":
-    outcomes.append(MatchOutcome(cve_id=cve.cve_id, match_type=match_type, confidence="medium", status="open", reason=reason))
+    outcomes.append(MatchOutcome(
+        cve_id=cve.cve_id, match_type=match_type,
+        confidence="medium", status="needs_review", reason=reason,
+    ))
 ```
-`_evaluate_vendor_product` (`matcher.py:345-370`), the CPE-less fallback, is coarser — **every** outcome (match or needs_review) is `match_type="vendor_product_match"`, `confidence="medium"`, regardless of which of the two results fired:
+`_evaluate_vendor_product` (`matcher.py:347-372`), the CPE-less fallback, is coarser — **every** outcome (match or needs_review) is `match_type="vendor_product_match"`, `confidence="medium"`, regardless of which of the two results fired; only `status` tracks which one it actually was:
 ```python
 if result in ("match", "needs_review"):
-    outcomes.append(MatchOutcome(cve_id=cve.cve_id, match_type="vendor_product_match", confidence="medium", status="open", reason=detail or "matched without explicit CPE on asset"))
+    outcomes.append(MatchOutcome(
+        cve_id=cve.cve_id,
+        match_type="vendor_product_match",
+        confidence="medium",
+        status="open" if result == "match" else "needs_review",
+        reason=detail or "matched without explicit CPE on asset",
+    ))
 ```
-**Gotcha confirmed by cross-check against `backend/app/api/matches.py`:** `status` is hardcoded to the literal `"open"` in *every* branch above, in `persist_outcomes` (`matcher.py:526`), and `VALID_STATUSES` in `matches.py:61` (`{"open", "wip", "mitigated", "false_positive", "accepted_risk"}`) doesn't even include `"needs_review"` — no API route can set it either (`matches.py:566,613` both reject it with 422). "Needs review" is therefore communicated **entirely** via `confidence="medium"` + a populated `needs_review_reason`, never via `status`. The only place `"needs_review"` appears as a status *string* is a UI taxonomy label seed (`0002_seed_defaults.py:181`, `"Needs Review"` display label) and the stale-match filter discussed below, both of which are effectively vestigial.
+**Fixed — `status` now genuinely tracks `open` vs. `needs_review`; it used to be hardcoded to `"open"` everywhere.** Both evaluators above (and `_evaluate_cna`, see the new CNA-Native Version Matching section below) now set `status="needs_review"` on a `needs_review` result instead of unconditionally writing `"open"`. `VALID_STATUSES` in `matches.py:62` (`{"open", "wip", "mitigated", "false_positive", "accepted_risk"}`) is unchanged and still excludes `"needs_review"` — this remains matcher-only-writable, no human-facing API route can set it (`matches.py:580-581,627-629` both still 422 on it). What changed is *who* writes it and *when*: `persist_outcomes` (below) now also conditionally updates `status` on an **existing** row, which is the mechanism that lets a match flip `open ⇄ needs_review` automatically as corroborating data changes on rescan, while a human-set status (`wip`/`mitigated`/`false_positive`/`accepted_risk`) is never touched regardless.
 
-The confidence tiers actually produced: `"high"` only from `_evaluate_prefix`'s clean `match`; `"medium"` from every `needs_review` and from all vendor/product fallback outcomes. `"low"` is declared in the `MatchOutcome` docstring comment but **no code path ever assigns it**.
+The confidence tiers actually produced: `"high"` only from `_evaluate_prefix`'s clean `match`; `"medium"` from every `_evaluate_prefix`/`_evaluate_vendor_product` `needs_review` and from all vendor/product fallback outcomes; `"low"` — declared in the `MatchOutcome` docstring comment but previously never assigned by any code path — is now produced unconditionally (match or needs_review alike) by `_evaluate_cna` (`matcher.py:417`), the new CNA-fallback evaluator documented in full below.
 
 #### Secondary/component CPE path
 
@@ -2222,7 +2281,7 @@ def _asset_key(asset: Asset) -> tuple:
 ```
 `scan_all_assets` (`matcher.py:614-718`) groups all active assets by this key and evaluates each distinct key exactly once (`matcher.py:674-703`) — "500 identical Ubuntu boxes" becomes one tree-walk fanned out to 500 persisted rows, per the inline comment. Bulk pre-fetch (`matcher.py:619-667`) replaces the naive N×2-queries-per-asset pattern with three set-based queries: `cpe_prefix = ANY(:p)` for all distinct prefixes, a `(vendor, product) IN (SELECT * FROM unnest(...))` for all distinct vendor/product fallback pairs, and one `CVECache` fetch (with `load_only(cve_id, configurations)`) for the union of all candidate CVE IDs discovered.
 
-#### `persist_outcomes` (`matcher.py:477-534`) — full detail
+#### `persist_outcomes` (`matcher.py:567-633`) — full detail
 
 ```python
 def persist_outcomes(asset: Asset, outcomes: list[MatchOutcome], db: Session) -> int:
@@ -2245,7 +2304,7 @@ def persist_outcomes(asset: Asset, outcomes: list[MatchOutcome], db: Session) ->
             AssetCVEMatch.asset_id == asset.id,
             AssetCVEMatch.asset_version_history_id.is_(None),
         ).options(load_only(
-            AssetCVEMatch.id, AssetCVEMatch.cve_id,
+            AssetCVEMatch.id, AssetCVEMatch.cve_id, AssetCVEMatch.status,
             AssetCVEMatch.match_confidence, AssetCVEMatch.match_type,
             AssetCVEMatch.needs_review_reason,
         )).all()
@@ -2254,16 +2313,23 @@ def persist_outcomes(asset: Asset, outcomes: list[MatchOutcome], db: Session) ->
     for o in outcomes:
         match = existing.get(o.cve_id)
         if match is not None:
+            new_status = o.status if match.status in ("open", "needs_review") else match.status
             if (match.match_confidence != o.confidence
                     or match.match_type != o.match_type
-                    or match.needs_review_reason != o.reason):
+                    or match.needs_review_reason != o.reason
+                    or match.status != new_status):
                 match.match_confidence = o.confidence
                 match.match_type = o.match_type
                 match.needs_review_reason = o.reason
+                match.status = new_status
             continue
         new_match = AssetCVEMatch(
-            asset_id=asset.id, cve_id=o.cve_id, match_type=o.match_type,
-            match_confidence=o.confidence, status=o.status, needs_review_reason=o.reason,
+            asset_id=asset.id,
+            cve_id=o.cve_id,
+            match_type=o.match_type,
+            match_confidence=o.confidence,
+            status=o.status,
+            needs_review_reason=o.reason,
         )
         db.add(new_match)
         existing[o.cve_id] = new_match
@@ -2273,14 +2339,95 @@ def persist_outcomes(asset: Asset, outcomes: list[MatchOutcome], db: Session) ->
     return inserted
 ```
 Exact behavior:
-1. **Stale deletion runs unconditionally, before the empty-outcomes short-circuit.** Even a scan that finds zero matches for an asset still runs `stale_q.delete()`, which — since `new_cve_ids` is empty and the `.notin_()` filter is skipped entirely — deletes **every** row for that asset with `asset_version_history_id IS NULL` and `status IN ("open","needs_review")`. This is the "asset is now clean, wipe its open auto-matches" path, and it's intentional (an asset upgraded past every previously-flagged vulnerable range should end up with zero rows), but it means a bug that returns an empty outcome list (e.g., a transient fetch failure treated as "no candidates") would silently wipe all open matches for that asset.
+1. **Stale deletion runs unconditionally, before the empty-outcomes short-circuit.** Even a scan that finds zero matches for an asset still runs `stale_q.delete()`, which — since `new_cve_ids` is empty and the `.notin_()` filter is skipped entirely — deletes **every** row for that asset with `asset_version_history_id IS NULL` and `status IN ("open","needs_review")`. This is the "asset is now clean, wipe its open auto-matches" path, and it's intentional (an asset upgraded past every previously-flagged vulnerable range should end up with zero rows), but it means a bug that returns an empty outcome list (e.g., a transient fetch failure treated as "no candidates") would silently wipe all open **and needs-review** matches for that asset.
 2. `asset_version_history_id.is_(None)` scopes every operation here to the asset's **current** live matches only — point-in-time snapshots tied to a specific `AssetVersionHistory` row (used elsewhere for historical audit trails) are never touched by re-scans.
-3. `AssetCVEMatch.status.in_(["open", "needs_review"])` is effectively dead-narrowing given the confirmed finding above that `status` is never actually persisted as `"needs_review"` anywhere in the codebase — in practice this predicate behaves as `status == "open"`. Its practical effect: **user-triaged rows (`wip`, `mitigated`, `false_positive`, `accepted_risk`) are never candidates for this delete**, which is exactly the documented "preserve triaged status" invariant — the filter accomplishes its goal even though the second value in the `IN` list is unreachable.
-4. **Upsert-if-changed, not blind overwrite**: existing matches are only mutated (and only `match_confidence`/`match_type`/`needs_review_reason`, never `status`) when at least one of those three fields actually differs (`matcher.py:514-519`) — a scan that reconfirms an identical outcome touches no columns (no wasted `UPDATE`, no `updated_at`-style side effects if such a trigger existed).
-5. New rows are always created with `status=o.status`, which per the confidence-assignment rules above is always `"open"` — a brand-new match is never born already triaged.
-6. `db.flush()` only (no `commit()`) — the caller owns the transaction boundary. `scan_all_assets` commits once at the very end (`matcher.py:717`) after processing every asset in the batch.
+3. **Fixed — `AssetCVEMatch.status.in_(["open", "needs_review"])` is now fully live, not dead-narrowing.** This used to degrade to `status == "open"` in practice, since nothing ever persisted `"needs_review"`. Now that the evaluators genuinely produce both values, this filter does real work in both directions: it makes rows in *either* auto-managed state eligible for stale-deletion, while its real invariant is unchanged and now actually exercised — **user-triaged rows (`wip`, `mitigated`, `false_positive`, `accepted_risk`) are never candidates for this delete**, since a human decision moves a row out of the `("open", "needs_review")` set entirely.
+4. **Upsert-if-changed, not blind overwrite — and now `status` is one of the fields that can change.** `new_status = o.status if match.status in ("open", "needs_review") else match.status` (`matcher.py:610`) — an existing row's `status` is only ever replaced by the fresh outcome's status when the row is *currently* in one of the two auto-managed states; a human-set status is read back unchanged and excluded from the subsequent diff check entirely. The `UPDATE` still only fires when at least one of `match_confidence`/`match_type`/`needs_review_reason`/`status` actually differs (`matcher.py:611-618`) — a scan that reconfirms an identical outcome touches no columns. This is the mechanism (see the new CNA-Native Version Matching section below for the concrete lifecycle) that lets a match flip `needs_review → open` automatically once corroborating data arrives on a later rescan — or `open → needs_review` if the data gets worse — while **permanently preserving any human triage decision**: verified live, a match manually set to `wip` with then-stale confidence/reason, after a rescan, had its confidence/reason corrected but its `status` stayed `wip`, untouched.
+5. New rows are always created with `status=o.status`, which — per the confidence-assignment rules above — is now `"open"` **or** `"needs_review"` depending on the outcome; a brand-new match can be born already flagged as ambiguous, not just as an open finding.
+6. `db.flush()` only (no `commit()`) — the caller owns the transaction boundary. `scan_all_assets` commits once at the very end (`matcher.py:843`) after processing every asset in the batch.
 
 `match_asset` (`matcher.py:466-474`) is the live single-asset entry point (used by the per-asset rescan endpoint) — it wires `_match_asset_with_fetcher` to the two DB-backed fetchers directly, N+1 queries and all, trading efficiency for freshness.
+
+---
+
+### CNA-Native Version Matching (cna_match.py)
+
+A brand-new fallback matching mechanism (this pass), covering a real and permanent gap the CPE-based engine above cannot close: CVEs NVD has stopped enriching with `configurations` (CPE) data at all.
+
+#### Why it exists
+
+`cna_match.py`'s own module docstring records the finding that motivated it, verified against live NVD data rather than assumed as a processing lag: "every CVE published before ~2025-12-30 in this cache has CPE data; effectively none published after do, and the gap has held for 7+ months and counting" (`cna_match.py:3-6`). A CVE in that gap is permanently invisible to `_evaluate_prefix`/`_evaluate_vendor_product` above no matter how many times it's re-fetched — but the CNA (the organization that actually filed the CVE: the Linux kernel team, GitHub Security Advisories, Red Hat, etc.) almost always still publishes its own `affected[].affectedData[].versions[]` array with real version-range data in the raw CVE JSON NVD mirrors verbatim. This module reads that directly, independent of whether `configurations` was ever populated (`cna_match.py:1-26`).
+
+#### Data flow: ingest → inverted index → match time
+
+`cve_ingest.py`'s `upsert_cve()` captures the raw `affected` array unmodified into a new `cve_cache.cna_affected` JSONB column (`cve_ingest.py:139,150,166`; column added by `0034_cna_version_match.py:24-27`; model field at `models/cve.py:25-31`) on every upsert, first-insert and update alike. It then calls `extract_cna_products()` (`cna_match.py:93-117`) to populate a new inverted-index table, `cve_cna_products` (model at `models/cve.py:70-90`; table + FK + `vendor_norm` index created by `0034_cna_version_match.py:29-37`) — one row per distinct `(vendor_norm, product_norm)` pair the CVE's `affected[]` container covers. Maintenance is the same **diff, not replace** pattern as the pre-existing `cve_affected_products` CPE index a few lines above it in the same function: read the CVE's current `cve_cna_products` keys, compute the set difference against the freshly-extracted pairs, `DELETE` only the stale keys and `INSERT` only the new ones (`cve_ingest.py:246-271`) — avoiding the same 2× write amplification on unchanged CVEs the CPE index's own diff logic exists to avoid (`cve_ingest.py:206-208`).
+
+`extract_cna_products()` prefers a real CPE 2.3 string when an `affectedData[]` entry embeds one in its own `cpes[]` hint (`cna_match.py:106-112`, via `cpe_service.parse_cpe_prefix`) — canonical, no fuzzy matching needed — and only falls back to the CNA's own freeform `vendor`/`product` text, normalized, when no such hint exists (`cna_match.py:113-116`).
+
+At match time, `matcher.py`'s `_evaluate_cna()` (`matcher.py:375-420`) reads `cna_affected` straight off the `CVECache`/`_PlainCVE` row it's handed and calls `evaluate_cna_affected()` (`cna_match.py:442-517`) once per candidate CVE.
+
+#### Two-stage matching — same shape as the CPE path, deliberately looser on stage 1
+
+1. **SQL pre-filter by `vendor_norm` only** — `_fetch_cves_for_cna_product()` (`matcher.py:444-459`): `SELECT DISTINCT cve_id FROM cve_cna_products WHERE vendor_norm = :v`. Broader than the CPE path's vendor+product prefix filter, on purpose: CNA vendor/product strings are free-text and only fuzzy-normalized (see `normalize()` below), so narrowing by product this early risks losing a real match to a normalization mismatch the per-CVE evaluator could still resolve.
+2. **Per-CVE evaluation** — `evaluate_cna_affected()` (`cna_match.py:442-517`) does the real work: for every `affectedData` entry under every `affected` container, it normalizes the entry's own vendor/product via `normalize()` (`cna_match.py:73-90` — lowercases and strips to bare alphanumerics, so `"Linux Kernel"` and `"linux_kernel"` both become `"linuxkernel"`) and requires the vendor to match the asset's normalized vendor (`cna_match.py:501-502`) **before ever looking at version data at all** — identity is gated first, unconditionally.
+
+#### Product identity rule — narrowed after a live false positive
+
+An entry's product must either exactly equal the asset's normalized product, or be self-referential — CNA vendor == CNA product, e.g. `"Linux"`/`"Linux"`, a generic flagship reference to the whole vendor (`cna_match.py:503-506`):
+```python
+product_matches = (
+    product_norm == asset_product_norm
+    or (product_norm and product_norm == vendor_norm)
+)
+```
+**Fixed — substring containment was tried first and reverted after a live false positive.** The function's own docstring (`cna_match.py:458-472`) records why: a Netty CVE's Red Hat entry for `"Red Hat Enterprise Linux AI (RHEL AI) 3"` matched an asset tracking plain `"Red Hat Enterprise Linux"` purely because `"enterpriselinux"` is a substring of `"enterpriselinuxairhelai3"` — even though RHEL AI is a distinct, uninstalled product/SKU and plain RHEL never appears anywhere in that CVE's real data. Vendors with many sibling product variants sharing a common word (Red Hat above; equally, "Windows Server 2016" vs. "Windows Server 2016 Essentials") make substring containment fundamentally unable to distinguish "same thing, terser name" (the Linux-kernel case this module exists for) from "related but genuinely different product" — no purely string-level heuristic resolves that ambiguity, so the narrower exact-or-self-referential rule accepts occasionally missing a loosely-named legitimate match over fabricating this class of false positive.
+
+#### Version-range parsing — two shapes
+
+- **Formal CVE-schema shape**: a `version` value plus sibling `lessThan`/`lessThanOrEqual` keys — the Linux kernel CNA's idiom. Handled by `_parse_dotted()` (`cna_match.py:120-130`) for the lower bound and `_parse_upper_bound()` (`cna_match.py:133-152`) for the upper, including a `.*`-tail wildcard idiom (`"6.18.*"` meaning exclusive-less-than `6.19`, `cna_match.py:144-148`, `_WILDCARD_TAIL_RE` at `cna_match.py:36`).
+- **GHSA's inline-comparison shape**: the whole constraint embedded as a string directly in `version` instead of the sibling keys — e.g. `"< 8.6.3"`, `">= 1.0.0, < 2.0.0"`. Handled by `_parse_inline_range()` (`cna_match.py:155-198`, `_INLINE_RANGE_RE` at `cna_match.py:37-39`). Confirmed live (2026-08-07, per the function's own docstring) against 416 CVEs in the cache, every one from `security-advisories@github.com`, using exactly 5 shapes: `<`, `<=`, `>=`, `=` alone (exact version), or `>= X, < Y` combined — anything else (a bare `>` alone, any other operator pairing) has never been observed and is deliberately treated as unparseable rather than guessed at (`cna_match.py:163-165,192,198`).
+
+#### `defaultStatus` branch table — `_evaluate_entry()` (`cna_match.py:289-439`)
+
+Once the per-`versions[]` scan completes, the outcome resolves in this priority order (`cna_match.py:393-439`):
+1. A covering range with `status="affected"` → confident **`match`** (`cna_match.py:393-394`).
+2. A covering range with `status="unaffected"` → confident **`no_match`** (`cna_match.py:395-396`).
+3. An open-ended `affected` range (no upper bound at all — "affected, no fix version published yet") covering the asset's version → **`needs_review`** (`cna_match.py:397-399`) — the same anti-false-positive principle as the CPE matcher's own open-ended-range guard (`matcher.py:159-163`).
+4. Unparseable version data — asset version non-numeric but the entry has product-relevant data (`cna_match.py:400-403`), or a git-commit range / other unparseable bound (`cna_match.py:404-406`) → **`needs_review`**.
+5. `defaultStatus="affected"` with **no** version-specific data at all for the product → confident **`match`** ("no version-specific data published; all versions affected", `cna_match.py:408-413`). `defaultStatus="affected"` where the entry *does* differentiate by version elsewhere but says nothing about this specific one → **`needs_review`** instead — weaker evidence than an explicit covering range (`cna_match.py:414-424`).
+6. `defaultStatus="unaffected"` → confident **`no_match`** (`cna_match.py:425-426`).
+7. **No `defaultStatus` field at all** (not even explicit `"unknown"`) plus at least one fully-bounded range actually evaluated → confident **`no_match`** (`cna_match.py:427-437`) — see below.
+8. Anything else (an ambiguous/unrecognized `defaultStatus`) → **`needs_review`** (`cna_match.py:438-439`).
+
+The public outcome surface is `{match, no_match, needs_review}`, but internally four rank tiers — `match` / `needs_review_ambiguous` / `no_match` / `needs_review_unparseable` (`_RANK`, `cna_match.py:286`) — let the caller pick the most informative result when a single CVE describes the same fix across more than one `affectedData` entry at once. `"unparseable"` deliberately ranks lowest: a real bug caught while building this had a kernel CVE's unparseable git-range entry silently masking a sibling semver entry's genuine match/no_match/open-ended result, because entries were combined in whatever order the JSON happened to list them (`cna_match.py:274-285`).
+
+**No-default + closed-range rule, precisely** (`cna_match.py:427-437`): when an entry has no `defaultStatus` key whatsoever *and* at least one range was fully bounded and evaluable, a version outside every listed range resolves to confident `no_match` rather than `needs_review`. This models the near-universal package-ecosystem convention — confirmed live across 421 of 430 CNA version entries using this idiom, all GHSA/npm/PyPI-style — of listing affected ranges exhaustively with nothing left implicit: falling back to "ambiguous" here would flag a confidently-safe version (e.g. redis `11.5` against `"affected: < 8.6.3"`) as a low-confidence open match on every single such CVE.
+
+#### Fixed — multi-branch version-range bug (found and fixed today)
+
+Real CNAs routinely publish **multiple independent closed ranges in one entry**, one per parallel maintenance branch — the Linux kernel CNA lists a `{status: "affected", version: "0", lessThan: <branch-fix>}` range per LTS line (5.10.x, 6.1.x, 6.18.x, ...) in the same CVE; Mattermost does the same for its parallel release trains. Naive flat evaluation treated *any* branch's cutoff as applying to the asset regardless of which branch it's actually on. Caught live: a real Ubuntu asset on kernel `6.17.4` was confidently flagged "affected" by CVE-2026-68480 purely because `6.17 < 6.18` — an unrelated branch's fix boundary the CVE's data says nothing about for that branch; a Mattermost `10.12.0` asset was flagged the same way via an unrelated `11.3.x` boundary.
+
+Fixed via `_detect_branch_lowers()` (`cna_match.py:236-262`): when 2+ closed `affected` ranges share the same lower bound (almost always the literal `"0"`) but cap different major.minor lines, that lower-bound key is flagged. The main scan loop then only trusts a range with a flagged lower bound if the asset's own major.minor matches *that specific branch's* cap (`cna_match.py:349-353` for the GHSA inline-range shape, `cna_match.py:383-386` for the sibling-key shape) — otherwise the range contributes no evidence either way for this asset, and the CVE's own `defaultStatus` (or `needs_review` if that's also ambiguous) decides the outcome instead. Verified against 18,760 evaluations with 0 crashes; both real cases above resolve correctly in both directions after the fix.
+
+#### Fixed — asset-version-not-numeric bug (found and fixed today)
+
+`evaluate_cna_affected()` originally checked "is the asset's version even dotted-numeric?" *before* checking whether the CVE's data was about the asset's product at all. Combined with the vendor-only SQL pre-filter (stage 1 above), this meant any asset with a non-numeric version — e.g. `"*"`, used for year-based Windows Server tracking that never carries a sub-version — got flagged `needs_review` against **every** CVE merely sharing its vendor: a Microsoft SharePoint Online CVE was showing up on a Windows Server 2016 asset. Fixed by moving the version-parse check (`asset_version = _parse_dotted(asset_version_str)`, `cna_match.py:484`) to *after* the vendor+product identity gate (`cna_match.py:474-484` — see the inline comment explicitly calling out that the ordering is deliberate, not incidental). Verified live: removed exactly 82 false-positive rows across 41 unrelated CVEs on 2 real assets; 0 legitimate rows lost.
+
+#### Crash-safety
+
+Extensive type-guarding throughout: `_str_or_none()` (`cna_match.py:42-51`) refuses to `str()`-coerce a non-string version field — a JSON number surviving as a Python `float` here means the upstream CNA submission is malformed, and stringifying it would make bad data look parseable instead of correctly unparseable. `_dicts()` (`cna_match.py:54-70`) silently drops any non-dict element from an array field rather than raising, since "an array element isn't the shape the schema promises" is an observed failure mode across thousands of independent, wildly-varying-quality CNAs, not a hypothetical one. `normalize()` also truncates to `max_len` (`cna_match.py:73-90`) — a real Intel advisory was seen with a full CVSS vector string concatenated into its product field (~270 chars post-strip), which would otherwise blow past `cve_cna_products.product_norm`'s column width and fail the whole CVE's upsert.
+
+On top of that, `matcher.py`'s `_evaluate_cna()` wraps every call into `evaluate_cna_affected()` in its own `try/except Exception` (`matcher.py:393-409`) and just skips that one CVE for that one asset (logged as a warning) — because `scan_all_assets()` commits once at the very end of an entire run, one CVE's unanticipated edge case here must never abort every other asset's results in the same scan. Verified 0 crashes across 18,760+ fuzz/live evaluations covering ~17 malformed-shape test cases.
+
+#### Always `confidence="low"`
+
+Unlike the CPE path (`high`/`medium`), every `_evaluate_cna()` outcome — `match` or `needs_review` alike — is `confidence="low"` (`matcher.py:417`), regardless of which fired. This is a deliberate policy, not an oversight or an unfinished tier: nothing reaching this path has been through NVD's own curation, so a clean CNA-path "match" and the CPE path's "needs_review" aren't claiming the same thing (`matcher.py:386-390`).
+
+#### Dedup with the CPE path, and why it doubles as the promotion mechanism
+
+`_match_asset_with_fetcher()` (`matcher.py:485-552`) runs the CPE-based evaluation first for a given identity — primary asset CPE (or vendor/product fallback) at `matcher.py:516-523`, then each secondary/component CPE in the loop at `matcher.py:533-550` — and only *after* each identity's CPE pass does it run the CNA fallback for that same identity (`matcher.py:528-530` for the primary identity, `matcher.py:547-550` for each secondary). A shared `seen: set[str]` of CVE IDs (`matcher.py:506-513`, the `add()` closure) means whichever evaluator claims a `cve_id` first wins — the CNA fallback silently skips any CVE the CPE path already resolved for that asset, so a CVE with real CPE data always keeps its higher-confidence CPE-path outcome even though the CNA fallback's own vendor-only candidate discovery would have found it too.
+
+**Lifecycle: automatic promotion from CNA fallback to a real CPE match.** When NVD eventually *does* publish `configurations` for a CVE that was previously CNA-only, the next `cve_fetch` run (it polls NVD by last-modified date, so it catches the update promptly) re-upserts that CVE via `upsert_cve()`'s `ON CONFLICT DO UPDATE` (`cve_ingest.py:156-186`), which re-diffs the `cve_affected_products` CPE inverted index **on every update, not just first insert** (`cve_ingest.py:206-237`) — so the CVE becomes CPE-matchable immediately. The next `match_scan` then finds it via the CPE path first (higher confidence), the dedup above silently discards the now-redundant CNA outcome, and `persist_outcomes`'s conditional status update (see the `persist_outcomes` section above) flips the *existing* row's `match_type`/`match_confidence`/`status`/`needs_review_reason` in place — same row, not a new one — automatically moving it off the Intel "Needs Review" view and onto the Vulnerabilities page once `status` becomes `"open"` (see the Match Routes / News sections above). If a human already triaged that row (`wip`/`mitigated`/`false_positive`/`accepted_risk`), their status is preserved regardless of the new corroborating CPE data arriving — the same "never silently overwrite human triage" invariant documented in [§1](#1-what-this-system-is) and enforced identically for the CPE-only path.
 
 ---
 
@@ -2743,7 +2890,7 @@ Note above: the actual source line is simply `m = re.match(r"^20\d{2}\s*\(Build\
 
 ### Design decisions, invariants, edge-cases, gotchas
 
-- **`needs_review` is a confidence/reason concept, not a status.** Verified across `matcher.py` and `backend/app/api/matches.py`: `AssetCVEMatch.status` is hard-coded to `"open"` in every construction path, `VALID_STATUSES` (`matches.py:61`) doesn't include `"needs_review"`, and no route can set it. The `MatchOutcome.status` type comment and the `stale_q.status.in_(["open", "needs_review"])` filter in `persist_outcomes` both reference a value that can never be persisted — harmless (the filter degrades to `== "open"`, which is the correct behavior anyway) but a real latent-confusion trap for anyone extending this code who trusts the comment.
+- **Fixed — `needs_review` is now a real, matcher-assigned status, not just a confidence/reason concept.** `AssetCVEMatch.status` used to be hard-coded to `"open"` in every construction path; every evaluator (`_evaluate_prefix`, `_evaluate_vendor_product`, `_evaluate_cna`) now sets `status="needs_review"` on a `needs_review` result, and `persist_outcomes` conditionally flips an existing row's `status` between `open`/`needs_review` on rescan — but only while the row is still in one of those two auto-managed states (`matcher.py:610`). `VALID_STATUSES` (`matches.py:62`) still doesn't include `"needs_review"` and no human-facing route can set it — this remains matcher-only-writable by design, distinguishing "the matcher can't tell" from anything a human could deliberately choose. See the new CNA-Native Version Matching section for the full lifecycle this unlocks (a match auto-promoting from `needs_review` to `open` once corroborating data arrives).
 - **Open-ended ranges are refused, not approximated.** A CVE entry with only `versionStartIncluding`/`versionStartExcluding` and no end bound is routed to `needs_review` rather than treated as "vulnerable forever after this version" — an explicit anti-false-positive design choice (`matcher.py:159-163`), since NVD's own data quality for such entries is unreliable.
 - **`vulnerable: false` cpeMatch entries are invisible, not exclusionary.** Both the matcher (`_evaluate_node_for_asset`) and the ingest inverted-index builder (`_extract_affected_products`) skip them outright. NVD's rare "vulnerable in range X except sub-range Y" pattern isn't representable — Y is simply never evaluated, potentially causing the matcher to flag versions that NVD's own data says are safe.
 - **AND-configuration semantics are fundamentally partial from a single-asset view.** The matcher can only verify the AND-branch relevant to the asset's own CPE; any conjunctive requirement on a *different* product is unknowable, so a match there always resolves to `needs_review`, never `match` — correct conservatism given the input available, but it means AND-heavy CVEs (multi-component vulnerabilities) will never auto-resolve to high confidence through this engine.
@@ -3517,7 +3664,7 @@ if new_cve_ids:
     stale_q = stale_q.filter(AssetCVEMatch.cve_id.notin_(new_cve_ids))
 stale_q.delete(synchronize_session=False)
 ```
-Only `open`/`needs_review` matches are eligible for deletion — user-triaged statuses survive a rescan even if the CVE no longer technically matches.
+Only `open`/`needs_review` matches are eligible for deletion — user-triaged statuses survive a rescan even if the CVE no longer technically matches. This same `("open", "needs_review")` check gates a second, non-deletion behavior inside `persist_outcomes`'s upsert loop (not shown here — see [§10.5](#cveasset-matching-engine)'s full `persist_outcomes` writeup): an **existing** row's `status` is only overwritten with the fresh outcome's `status` when the row is currently in one of these two auto-managed states, which is what lets a match flip `open ⇄ needs_review` in place across rescans while a human-set status is never touched.
 
 **Commit/error behavior**: a **single `db.commit()`** at the very end of the whole scan — no per-asset or per-batch commits, meaning a mid-scan crash discards all match work for that run. There is no per-asset `try/except` around `persist_outcomes`.
 
@@ -3713,7 +3860,7 @@ Overrides `content`, `scripts`. No `page_modals` (uses the shared `#cve-detail-m
 
 **Context:** `news_window_days` — piped straight into a JS global: `<script>window._newsWindowDays = {{ news_window_days }};</script>` (`news.html:143`), consumed by `news.js`'s `_defaultSinceDate()`.
 
-**DOM:** `#all-time-toggle`, `#news-since`, `#news-refresh-btn`, `#export-btn`; Watchlist card (`#wl-card-header`/`#wl-chevron`, `#wl-stats` with `#stat-total/critical/high/medium/low/kev`, `#wl-filter-btn`, `#wl-card-body`, `#wl-tags`, `#wl-input`/`#wl-add-btn`, `#wl-hint`); filter bar (`#filter-q`, `#filter-severity`, `#filter-epss`, `#filter-kev`, `#filter-exclude-unknown` default checked, `#filter-changed`, `#filter-new`, `#news-summary`); `#ignore-toolbar` (`#select-all-cb`, `#selected-count`, `#bulk-ignore-btn`); `#news-feed`; `#news-pagination`.
+**DOM:** `#all-time-toggle`, `#news-since`, `#news-refresh-btn`, `#export-btn`; Watchlist card (`#wl-card-header`/`#wl-chevron`, `#wl-stats` with `#stat-total/critical/high/medium/low/kev`, `#wl-filter-btn`, `#wl-card-body`, `#wl-tags`, `#wl-input`/`#wl-add-btn`, `#wl-hint`); filter bar (`#filter-q`, `#filter-severity`, `#filter-epss`, `#filter-kev`, `#filter-exclude-unknown` default checked, `#filter-changed`, `#filter-new`, `#news-summary`); `#filter-needs-review-btn` (new — a standalone toggle **button**, not a checkbox grouped with the other filters; `news.html:120-124`, in its own filter-group separated by a `.filter-bar-sep`); `#ignore-toolbar` (`#select-all-cb`, `#selected-count`, `#bulk-ignore-btn`); `#news-feed`; `#news-pagination`.
 
 **Scripts:** `/static/js/news.js?v={{sv}}`.
 
@@ -4017,6 +4164,14 @@ Loaded only by `news.html`. Exposes `window.ignoreCve` (consumed by `app.js`'s `
 **Export:** `#export-btn` builds either `?ids=<comma-list>` (from checked boxes) or the full filter param set, and navigates via `location.href = "/api/export/intel?..."` (`news.js:666-679`) — unlike `matches.html`, this is a GET-only export with no POST/blob path even for a selection.
 
 No numeric polling interval in this file — `reload()` is purely event-driven (filter changes, scan completion via `window._onScanComplete`).
+
+**"Needs Review" toggle (new this pass)** — `#filter-needs-review-btn`'s click handler (`news.js:750-759`) flips module-level `needsReviewMode` (declared `false`, `news.js:6`) and:
+- Toggles the button's own styling (`btn-outline-warning` ↔ `btn-warning`) and label text (`"Needs Review"` ↔ `"Needs Review ✓"`, `news.js:753-755`).
+- On **entering** the mode, calls `resetFiltersToDefault()` (`news.js:351-366`) — clears every other filter input, `_wlActive`, and re-renders the watchlist tags — so leaving the mode later always lands on the true default view, never whatever custom filters happened to be active before.
+- Calls `setContentFiltersDisabled(needsReviewMode)` (`news.js:371-378`) either way, which greys out (`.disabled = true/false`) every other filter control (`filter-q`, `filter-severity`, `filter-epss`, `filter-kev`, `filter-changed`, `filter-new`, `filter-exclude-unknown`, `all-time-toggle`, `news-since`, `wl-filter-btn`) — they'd have no effect while the mode is active since the backend ignores them entirely (see `_intel.py`'s exclusive branch), so disabling them makes that visible instead of silently doing nothing.
+- Calls `reload()` (`news.js:646-655`) to refetch. Every param-building function short-circuits when `needsReviewMode` is set — `_getNewsFilterParams()` (`news.js:389`), `loadStats()` (`news.js:428-429`), `loadFeed()` (`news.js:470-471`) — each sends only `needs_review_only=true` and returns/skips building any other query param.
+- **Deliberately not persisted to `PREF_KEY()`** (`news.js:5-6` comment): always starts `false` on page load, unlike every other filter on this page. `reload()` also skips `savePrefs()` entirely while the mode is active (`news.js:649-652`), so toggling it on and navigating away doesn't clobber the user's actual saved filter preferences.
+- Per-CVE rendering: when a `NewsItem` carries `needs_review_matches`, the card appends a "Needs review on: ..." line (`news.js:579-588`) — a direct link for a single affected asset, or an `nr-assets-btn` opening `showNeedsReviewPopover()` (`news.js:625-644`) for 2+, which mirrors `matches.html`'s `showAssetsPopover` pattern (`matches.html:328-346`) but is independently implemented (not shared) and additionally renders each asset's `needs_review_reason` inline.
 
 ---
 

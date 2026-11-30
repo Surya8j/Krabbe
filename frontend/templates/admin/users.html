@@ -3,7 +3,10 @@
 {% block content %}
 
 <div class="page-header">
-  <div class="page-header-title">Users</div>
+  <div>
+    <div class="page-header-title">Users</div>
+    <div class="page-header-sub">Manage platform accounts, roles, password resets, and user removal.</div>
+  </div>
   <div class="page-header-actions">
     <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#new-user-modal">Add user</button>
   </div>
@@ -70,6 +73,20 @@
     </div>
   </div>
 </div></div>
+
+<div class="modal fade" id="delete-user-confirm-modal" tabindex="-1"><div class="modal-dialog modal-dialog-centered modal-sm">
+  <div class="modal-content">
+    <div class="modal-header py-2"><h6 class="modal-title mb-0">Remove user?</h6>
+      <button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+    <div class="modal-body small">
+      Permanently remove <strong id="delete-user-name"></strong>? Active sessions and personal watchlist entries will be deleted; audit history is preserved.
+    </div>
+    <div class="modal-footer py-2">
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+      <button type="button" class="btn btn-sm btn-danger" id="delete-user-confirm-btn">Remove</button>
+    </div>
+  </div>
+</div></div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -94,12 +111,17 @@ async function load() {
   const rows = await res.json();
   const tbody = document.querySelector("#users-table tbody");
   tbody.innerHTML = "";
+  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   rows.forEach(u => {
     const tr = document.createElement("tr");
+    const safeUser = window.escapeHtml(u.username);
     const actions = canAct(u)
-      ? "<button class='btn btn-sm btn-outline-secondary' data-act='reset' data-id='" + u.id + "'>Reset PW</button> " +
+      ? "<div class='d-inline-flex align-items-center gap-1 flex-wrap'>" +
+        "<button class='btn btn-sm btn-outline-secondary' data-act='reset' data-id='" + u.id + "'>Reset PW</button>" +
         "<button class='btn btn-sm btn-outline-" + (u.is_active ? "warning" : "success") + "' data-act='toggle' data-id='" + u.id + "' data-active='" + u.is_active + "'>" +
-          (u.is_active ? "Deactivate" : "Activate") + "</button>"
+          (u.is_active ? "Deactivate" : "Activate") + "</button>" +
+        "<button class='btn btn-sm btn-outline-danger' data-act='delete' data-id='" + u.id + "' data-username='" + safeUser + "'>Remove</button>" +
+        "</div>"
       : "<span class='text-muted small'>—</span>";
     tr.innerHTML =
       "<td>" + u.id + "</td>" +
@@ -107,7 +129,7 @@ async function load() {
       "<td>" + window.escapeHtml(u.email || "—") + "</td>" +
       "<td>" + roleBadge(u.role) + "</td>" +
       "<td>" + (u.is_active ? "<span class='badge bg-success'>active</span>" : "<span class='badge bg-warning text-dark'>inactive</span>") + "</td>" +
-      "<td class='small'>" + (u.last_login_at ? new Date(u.last_login_at).toLocaleString() : "never") + "</td>" +
+      "<td class='small'>" + (u.last_login_at ? _toUtc(u.last_login_at).toLocaleString() : "never") + "</td>" +
       "<td>" + actions + "</td>";
     tbody.appendChild(tr);
   });
@@ -118,10 +140,27 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("opt-admin").classList.remove("d-none");
 
   load();
-  document.getElementById("save-user-btn").addEventListener("click", async () => {
+  const newUserModal = document.getElementById("new-user-modal");
+  if (newUserModal) {
+    newUserModal.addEventListener("show.bs.modal", () => {
+      const box = document.getElementById("temp-pw");
+      if (box) { box.classList.add("d-none"); box.innerHTML = ""; }
+      const f = document.getElementById("new-user-form");
+      if (f) f.reset();
+    });
+  }
+  async function submitNewUser() {
     const f = document.getElementById("new-user-form");
-    const body = { username: f.username.value, email: f.email.value || null, role: f.role.value };
-    const res = await api("/api/admin/users", { method: "POST", body: JSON.stringify(body) });
+    const btn = document.getElementById("save-user-btn");
+    if (f && !f.reportValidity()) return;
+    if (btn) btn.disabled = true;
+    const body = { username: f.username.value.trim(), email: f.email.value.trim() || null, role: f.role.value };
+    let res;
+    try {
+      res = await api("/api/admin/users", { method: "POST", body: JSON.stringify(body) });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
     if (res.ok) {
       const d = await res.json();
       const box = document.getElementById("temp-pw");
@@ -134,9 +173,14 @@ document.addEventListener("DOMContentLoaded", () => {
       load();
     } else {
       const d = await res.json().catch(() => ({}));
-      toast(d.detail || "Failed", "danger");
+      toast(window.formatApiError ? window.formatApiError(d, "Failed") : (d.detail || "Failed"), "danger");
     }
-  });
+  }
+  document.getElementById("save-user-btn").addEventListener("click", submitNewUser);
+  const newUserFormEl = document.getElementById("new-user-form");
+  if (newUserFormEl) {
+    newUserFormEl.addEventListener("submit", (e) => { e.preventDefault(); submitNewUser(); });
+  }
   // Copy-to-clipboard for temp passwords (delegated — buttons created dynamically)
   document.addEventListener("click", (e) => {
     const btn = e.target.closest(".copy-pw-btn");
@@ -168,6 +212,29 @@ document.addEventListener("DOMContentLoaded", () => {
     } else { const d = await r.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
   });
 
+  let _deleteUserTarget = null;
+  document.getElementById("delete-user-confirm-btn").addEventListener("click", async () => {
+    const confirmBtn = document.getElementById("delete-user-confirm-btn");
+    if (!_deleteUserTarget) return;
+    const targetId = _deleteUserTarget.id;
+    confirmBtn.disabled = true;
+    let r;
+    try {
+      r = await api("/api/admin/users/" + encodeURIComponent(targetId), { method: "DELETE" });
+    } finally {
+      confirmBtn.disabled = false;
+      _deleteUserTarget = null;
+      bootstrap.Modal.getOrCreateInstance(document.getElementById("delete-user-confirm-modal")).hide();
+    }
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      toast(d.message || "User removed", "success");
+      load();
+    } else {
+      toast(window.formatApiError ? window.formatApiError(d, "Failed to remove user") : (d.detail || "Failed to remove user"), "danger");
+    }
+  });
+
   document.querySelector("#users-table tbody").addEventListener("click", async (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
@@ -182,6 +249,10 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       if (r.ok) { toast("Updated", "success"); load(); }
       else { const d = await r.json().catch(() => ({})); toast(d.detail || "Failed", "danger"); }
+    } else if (btn.dataset.act === "delete") {
+      _deleteUserTarget = { id, username: btn.dataset.username || "" };
+      document.getElementById("delete-user-name").textContent = _deleteUserTarget.username;
+      bootstrap.Modal.getOrCreateInstance(document.getElementById("delete-user-confirm-modal")).show();
     }
   });
 });
