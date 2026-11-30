@@ -18,7 +18,7 @@ class CVECache(Base):
     published_date: Mapped[Optional[datetime]] = mapped_column(TIMESTAMP(timezone=False))
     last_modified_date: Mapped[Optional[datetime]] = mapped_column(TIMESTAMP(timezone=False))
     cvss_v3_score: Mapped[Optional[Decimal]] = mapped_column(Numeric(3, 1))
-    cvss_v3_vector: Mapped[Optional[str]] = mapped_column(String(100))
+    cvss_v3_vector: Mapped[Optional[str]] = mapped_column(String(255))
     severity: Mapped[Optional[str]] = mapped_column(String(20))
     # Full nested AND/OR configuration tree from NVD (configurations[].nodes[].cpeMatch[]).
     configurations: Mapped[Optional[list]] = mapped_column(JSONB)

@@ -106,3 +106,79 @@ def test_multiple_configurations_or_short_circuits_on_first_match():
     ]
     result, _ = evaluate_cve_for_asset(cfg, "cpe:2.3:a:apache:http_server", "2.4.49", "semantic")
     assert result == "match"
+
+
+def test_nested_children_and_operator_requires_review_when_os_unverifiable():
+    cfg = [
+        _config("OR", [
+            {
+                "operator": "AND",
+                "negate": False,
+                "cpeMatch": [],
+                "children": [
+                    _node(cpe_match=[_cm("cpe:2.3:a:apache:http_server", vsi="2.4.0", vee="2.4.50")]),
+                    _node(cpe_match=[_cm("cpe:2.3:o:microsoft:windows_10", "*")]),
+                ],
+            }
+        ])
+    ]
+    result, reason = evaluate_cve_for_asset(cfg, "cpe:2.3:a:apache:http_server", "2.4.49", "semantic")
+    assert result == "needs_review"
+    assert "AND-node" in reason
+
+
+def test_node_with_both_cpematch_and_children():
+    cfg = [
+        _config("OR", [
+            {
+                "operator": "OR",
+                "negate": False,
+                "cpeMatch": [_cm("cpe:2.3:a:nginx:nginx", "1.0.0")],
+                "children": [
+                    _node(cpe_match=[_cm("cpe:2.3:a:apache:http_server", vsi="2.4.0", vee="2.4.50")]),
+                ],
+            }
+        ])
+    ]
+    result, _ = evaluate_cve_for_asset(cfg, "cpe:2.3:a:apache:http_server", "2.4.49", "semantic")
+    assert result == "match"
+
+
+def test_cpe_update_field_distinguishes_prerelease():
+    # criteria has version 1.0.0 and update rc1 -> 1.0.0-rc1
+    criteria = "cpe:2.3:a:vendor:prod:1.0.0:rc1:*:*:*:*:*:*"
+    cfg = [_config("OR", [_node(cpe_match=[{"criteria": criteria, "vulnerable": True}])])]
+    res_release, _ = evaluate_cve_for_asset(cfg, "cpe:2.3:a:vendor:prod", "1.0.0", "semantic")
+    assert res_release == "no_match"
+    res_rc1, _ = evaluate_cve_for_asset(cfg, "cpe:2.3:a:vendor:prod", "1.0.0-rc1", "semantic")
+    assert res_rc1 == "match"
+
+
+def test_and_config_respects_sibling_no_match():
+    cfg = [
+        _config("AND", [
+            _node(cpe_match=[_cm("cpe:2.3:a:apache:http_server", vsi="2.4.0", vee="2.4.50")]),
+            _node(cpe_match=[_cm("cpe:2.3:a:apache:http_server", vsi="2.4.50", vee="2.4.60")]),
+        ])
+    ]
+    res, _ = evaluate_cve_for_asset(cfg, "cpe:2.3:a:apache:http_server", "2.4.49", "semantic")
+    assert res == "no_match"
+
+
+def test_single_and_node_with_foreign_platform_cpe_requires_review():
+    cfg = [
+        _config("OR", [
+            _node(
+                operator="AND",
+                cpe_match=[
+                    _cm("cpe:2.3:a:apache:http_server", vsi="2.4.0", vee="2.4.50"),
+                    _cm("cpe:2.3:o:microsoft:windows_10", "*", vulnerable=False),
+                ],
+            )
+        ])
+    ]
+    res, reason = evaluate_cve_for_asset(cfg, "cpe:2.3:a:apache:http_server", "2.4.49", "semantic")
+    assert res == "needs_review"
+    assert "AND-node" in reason
+
+

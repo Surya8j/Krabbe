@@ -83,3 +83,44 @@ def test_bulk_ignore_cves(client):
     assert r2.status_code == 200
     assert r2.json()["already_ignored"] == 2
     assert r2.json()["ignored"] == 0
+
+
+def test_delete_keyword_purges_orphaned_cve_and_ghsa_rows(client, db):
+    from app.models.cve import CVECache
+    from app.models.ghsa import GHSACache
+    from app.services.cve_ingest import upsert_cve
+    from app.services.ghsa_ingest import upsert_ghsa
+    from tests.conftest import make_nvd_cve_dict
+
+    r_rm = client.post("/api/watchlist", json={"keyword": "orphanpkg"})
+    r_keep = client.post("/api/watchlist", json={"keyword": "sharedpkg"})
+    assert r_rm.status_code == 201 and r_keep.status_code == 201
+    rm_id = r_rm.json()["id"]
+
+    upsert_cve(make_nvd_cve_dict("CVE-2099-ORPHAN", description="Vuln in orphanpkg daemon"), db)
+    upsert_cve(make_nvd_cve_dict("CVE-2099-SHARED", description="Vuln in orphanpkg and sharedpkg"), db)
+    upsert_ghsa({
+        "ghsa_id": "GHSA-0000-0000-0001",
+        "summary": "orphanpkg issue",
+        "severity": "HIGH",
+        "published_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z",
+        "vulnerabilities": [{"package": {"ecosystem": "go", "name": "orphanpkg"}}],
+    }, db)
+    upsert_ghsa({
+        "ghsa_id": "GHSA-0000-0000-0002",
+        "summary": "orphanpkg and sharedpkg issue",
+        "severity": "HIGH",
+        "published_at": "2026-11-01T00:00:00Z",
+        "updated_at": "2026-11-01T00:00:00Z",
+        "vulnerabilities": [{"package": {"ecosystem": "go", "name": "sharedpkg"}}],
+    }, db)
+    db.commit()
+
+    del_resp = client.delete(f"/api/watchlist/{rm_id}")
+    assert del_resp.status_code == 204
+
+    assert db.query(CVECache).filter_by(cve_id="CVE-2099-ORPHAN").one_or_none() is None
+    assert db.query(CVECache).filter_by(cve_id="CVE-2099-SHARED").one_or_none() is not None
+    assert db.query(GHSACache).filter_by(ghsa_id="GHSA-0000-0000-0001").one_or_none() is None
+    assert db.query(GHSACache).filter_by(ghsa_id="GHSA-0000-0000-0002").one_or_none() is not None

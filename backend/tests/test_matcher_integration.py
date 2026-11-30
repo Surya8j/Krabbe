@@ -131,3 +131,29 @@ def test_scan_all_assets_idempotent(db):
     scan_all_assets(db)
     result2 = scan_all_assets(db)
     assert result2["matches_inserted"] == 0
+
+
+def test_persist_outcomes_does_not_overwrite_triaged_status(db):
+    _make_cve(db)
+    asset = _make_asset(db)
+    outcomes = match_asset(asset, db)
+    persist_outcomes(asset, outcomes, db)
+    db.flush()
+
+    match = (
+        db.query(AssetCVEMatch)
+        .filter(AssetCVEMatch.asset_id == asset.id,
+                AssetCVEMatch.cve_id == "CVE-2024-55001")
+        .one()
+    )
+    match.status = "resolved"
+    match.match_reason = "Manually patched"
+    db.flush()
+
+    # Re-running persist_outcomes should not clobber resolved match_reason or status
+    persist_outcomes(asset, outcomes, db)
+    db.flush()
+
+    assert match.status == "resolved"
+    assert match.match_reason == "Manually patched"
+

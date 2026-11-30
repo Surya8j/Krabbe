@@ -11,7 +11,7 @@ from app.jobs.tracked import tracked_job, update_progress
 from app.models import CVECache
 from app.services.config_service import config
 from app.services.cve_ingest import upsert_cve
-from app.services.nvd_client import iter_cves_chunked
+from app.services.nvd_client import iter_cves_chunked, to_utc_naive
 
 
 def _last_fetched_at(db: Session) -> datetime:
@@ -31,36 +31,18 @@ def _last_fetched_at(db: Session) -> datetime:
         .first()
     )
     if run and run[0]:
-        return run[0] - timedelta(hours=2)
+        return to_utc_naive(run[0]) - timedelta(hours=2)
     historical_start = config.get("nvd.historical_start_date", "2020-01-01")
-    return datetime.fromisoformat(historical_start)
-
-
-def _parse_iso(s: str | None) -> datetime | None:
-    """Parse an NVD ISO timestamp. NVD sends ``"2026-06-30T12:00:00.000"`` (no
-    ``Z``); ``fromisoformat`` handles the format directly. Returns None on any
-    parse failure so the caller can degrade to keeping the CVE."""
-    if not s:
-        return None
-    try:
-        # Strip trailing Z if present (Python <3.11 fromisoformat quirk).
-        return datetime.fromisoformat(s.rstrip("Z"))
-    except (ValueError, TypeError):
-        return None
+    return to_utc_naive(str(historical_start))
 
 
 async def _fetch_async(db: Session, run_id: int, *, start: datetime, end: datetime) -> dict:
     kev_only = bool(config.get("nvd.kev_only", False))
-    # Skip modifications where the CVE was originally published more than
-    # ``gap_days`` before this modification. Prevents NVD bulk re-enrichment
-    # of very old CVEs from polluting cve_cache and triggering fresh match
-    # detections. Set to 0 to disable. See migration 0031.
-    gap_days = int(config.get("nvd.max_pub_mod_gap_days", 180))
 
     imported = 0
     failed = 0
-    skipped_gap = 0
     failed_ids: list[str] = []
+    last_cve_id: str | None = None
 
     def progress(msg: str):
         update_progress(db, run_id, msg)
@@ -71,19 +53,11 @@ async def _fetch_async(db: Session, run_id: int, *, start: datetime, end: dateti
         on_progress=progress,
     ):
         cve_id = cve.get("id", "unknown")
-        if gap_days > 0:
-            pub = _parse_iso(cve.get("published"))
-            mod = _parse_iso(cve.get("lastModified"))
-            # Only skip when both dates parse AND the mod is a real
-            # re-modification (mod > pub). Same-time or mod-before-pub is a
-            # first ingestion; keep it.
-            if pub and mod and mod > pub and (mod - pub).days > gap_days:
-                skipped_gap += 1
-                continue
         try:
             with db.begin_nested():
                 upsert_cve(cve, db, return_row=False)
             imported += 1
+            last_cve_id = cve_id
         except Exception as e:
             failed += 1
             if len(failed_ids) < 25:
@@ -94,30 +68,30 @@ async def _fetch_async(db: Session, run_id: int, *, start: datetime, end: dateti
         if imported % 200 == 0:
             db.commit()
             update_progress(db, run_id, f"Imported {imported} CVEs (last: {cve_id})"
-                            + (f", {failed} failed" if failed else "")
-                            + (f", {skipped_gap} skipped (gap>{gap_days}d)" if skipped_gap else ""))
+                            + (f", {failed} failed" if failed else ""))
 
     db.commit()
+    if imported or failed:
+        last_suffix = f" (last: {last_cve_id})" if last_cve_id else ""
+        update_progress(
+            db, run_id,
+            f"Imported {imported} CVEs{last_suffix}"
+            + (f", {failed} failed" if failed else ""),
+        )
     if failed:
         logger.warning(f"cve_fetch: completed with {failed} failed CVE(s): {failed_ids[:5]}")
-    if skipped_gap:
-        logger.info(f"cve_fetch: skipped {skipped_gap} re-modifications (pub→mod gap > {gap_days}d)")
-    return {
-        "imported": imported,
-        "failed": failed,
-        "failed_ids": failed_ids,
-        "skipped_gap": skipped_gap,
-    }
+    return {"imported": imported, "failed": failed, "failed_ids": failed_ids}
 
 
 @tracked_job("cve_fetch")
 def cve_fetch(db: Session, run_id: int, *, start: str | None = None, end: str | None = None) -> dict:
     """Incremental fetch by default. Pass `start`/`end` (ISO date) for explicit windows."""
+    min_inception = datetime(2026, 5, 7)
     if start:
-        start_dt = datetime.fromisoformat(start)
+        start_dt = max(to_utc_naive(start), min_inception)
     else:
-        start_dt = _last_fetched_at(db)
-    end_dt = datetime.fromisoformat(end) if end else datetime.now(timezone.utc).replace(tzinfo=None)
+        start_dt = max(_last_fetched_at(db), min_inception)
+    end_dt = to_utc_naive(end) if end else datetime.now(timezone.utc).replace(tzinfo=None)
 
     logger.info(f"cve_fetch: window {start_dt} → {end_dt}")
     result = asyncio.run(_fetch_async(db, run_id, start=start_dt, end=end_dt))

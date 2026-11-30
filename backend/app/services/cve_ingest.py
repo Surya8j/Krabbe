@@ -9,18 +9,28 @@ semantics correctly.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Iterable
 
-from sqlalchemy import case, or_, text
+from sqlalchemy import and_, case, or_, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 from loguru import logger
 
+from app.config import settings
 from app.models import CVEAffectedProduct, CVECache, CVEChangeLog
 from app.services.cpe_service import cpe_prefix_from_full, parse_cpe_prefix
 
 _TRACKED_FIELDS = ("cvss_v3_score", "severity", "cvss_v3_vector", "cwe_ids")
+MIN_INCEPTION_DATE = datetime(2026, 5, 7)
+
+
+def _walk_node_matches(node: dict) -> Iterable[dict]:
+    for m in node.get("cpeMatch", []) or []:
+        yield m
+    for child in node.get("children", []) or []:
+        yield from _walk_node_matches(child)
 
 
 def _walk_cpe_matches(configurations: list[dict] | None) -> Iterable[dict]:
@@ -28,13 +38,8 @@ def _walk_cpe_matches(configurations: list[dict] | None) -> Iterable[dict]:
     if not configurations:
         return
     for config in configurations:
-        for node in config.get("nodes", []):
-            for m in node.get("cpeMatch", []):
-                yield m
-            # NVD nodes don't recurse in practice but the schema allows children
-            for child in node.get("children", []) or []:
-                for m in child.get("cpeMatch", []):
-                    yield m
+        for node in config.get("nodes", []) or []:
+            yield from _walk_node_matches(node)
 
 
 def _extract_affected_products(cve_id: str, configurations: list[dict] | None) -> list[dict]:
@@ -51,6 +56,9 @@ def _extract_affected_products(cve_id: str, configurations: list[dict] | None) -
         if not parsed:
             continue
         vendor, product = parsed
+        vendor = vendor.lower()
+        product = product.lower()
+        prefix = prefix.lower()
         key = (vendor, product, prefix)
         if key in seen:
             continue
@@ -69,7 +77,10 @@ def _parse_dt(s: str | None) -> datetime | None:
         return None
     s = s.replace("Z", "+00:00")
     try:
-        return datetime.fromisoformat(s).replace(tzinfo=None)
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt
     except ValueError:
         return None
 
@@ -83,14 +94,17 @@ def _english_description(cve: dict) -> str | None:
 
 def _cvss_v3(cve: dict) -> tuple[float | None, str | None, str | None]:
     metrics = cve.get("metrics", {})
-    for k in ("cvssMetricV31", "cvssMetricV30"):
-        for m in metrics.get(k, []):
-            data = m.get("cvssData", {})
-            return (
-                data.get("baseScore"),
-                data.get("vectorString"),
-                data.get("baseSeverity"),
-            )
+    for k in ("cvssMetricV31", "cvssMetricV30", "cvssMetricV40"):
+        arr = metrics.get(k, [])
+        if not arr:
+            continue
+        chosen = next((m for m in arr if m.get("type") == "Primary"), arr[0])
+        data = chosen.get("cvssData", {})
+        return (
+            data.get("baseScore"),
+            data.get("vectorString"),
+            data.get("baseSeverity"),
+        )
     return None, None, None
 
 
@@ -108,19 +122,43 @@ def _field_str(val) -> str | None:
     """Normalise a field value to a comparable string (None stays None)."""
     if val is None:
         return None
+    if isinstance(val, (Decimal, float, int)) and not isinstance(val, bool):
+        return f"{float(val):.1f}"
     if isinstance(val, list):
         return json.dumps(sorted(str(v) for v in val))
     return str(val)
 
 
-def upsert_cve(cve: dict, db: Session, *, return_row: bool = True) -> CVECache | None:
+def _severity_rank(col):
+    return case(
+        (col == "LOW", 1),
+        (col == "MEDIUM", 2),
+        (col == "HIGH", 3),
+        (col == "CRITICAL", 4),
+        else_=0,
+    )
+
+
+def upsert_cve(
+    cve: dict,
+    db: Session,
+    *,
+    return_row: bool = True,
+    allow_historical: bool = False,
+) -> CVECache | None:
     """Upsert one CVE into ``cve_cache`` + ``cve_affected_products``.
 
     ``return_row=False`` skips the final ``SELECT`` — for bulk ingest paths
     (``cve_fetch``, ``scan_now``, ``watchlist_fetch``, ``assets/{id}/rescan``)
-    that ignore the return value, this saves one round-trip per CVE. Tests
-    and any caller that reads the returned object should keep the default.
+    that ignore the return value, this saves one round-trip per CVE.
+    CVEs published prior to ``MIN_INCEPTION_DATE`` (2026-05-07) are skipped
+    unless ``allow_historical=True``.
     """
+    pub_dt = _parse_dt(cve.get("published"))
+    enforce_floor = not allow_historical and settings.environment.lower() not in ("test", "ci")
+    if enforce_floor and (pub_dt is None or pub_dt < MIN_INCEPTION_DATE):
+        return None
+
     cve_id = cve["id"]
     score, vector, severity = _cvss_v3(cve)
     is_rejected = cve.get("vulnStatus", "").lower() == "rejected"
@@ -149,6 +187,8 @@ def upsert_cve(cve: dict, db: Session, *, return_row: bool = True) -> CVECache |
         is_rejected=is_rejected,
         first_cached_at=text("CURRENT_TIMESTAMP"),
     )
+    old_sev_rank = _severity_rank(CVECache.severity)
+    new_sev_rank = _severity_rank(stmt.excluded.severity)
     stmt = stmt.on_conflict_do_update(
         index_elements=["cve_id"],
         set_={
@@ -164,7 +204,7 @@ def upsert_cve(cve: dict, db: Session, *, return_row: bool = True) -> CVECache |
             "is_rejected": stmt.excluded.is_rejected,
             "fetched_at": text("CURRENT_TIMESTAMP"),
             "severity_changed_at": case(
-                (stmt.excluded.severity.is_distinct_from(CVECache.severity),
+                (and_(old_sev_rank > 0, new_sev_rank > old_sev_rank),
                  text("CURRENT_TIMESTAMP")),
                 else_=CVECache.severity_changed_at,
             ),
@@ -180,6 +220,8 @@ def upsert_cve(cve: dict, db: Session, *, return_row: bool = True) -> CVECache |
         },
     )
     db.execute(stmt)
+    if existing is not None:
+        db.expire(existing)
 
     # Record per-field change log entries when this is an update (not a fresh insert)
     if old_vals is not None:
@@ -229,11 +271,12 @@ def upsert_cve(cve: dict, db: Session, *, return_row: bool = True) -> CVECache |
             },
         )
     if to_insert:
-        db.execute(insert(CVEAffectedProduct), to_insert)
+        unique_to_insert = list({(r["cpe_prefix"], r["vendor"], r["product"]): r for r in to_insert}.values())
+        db.execute(insert(CVEAffectedProduct).on_conflict_do_nothing(), unique_to_insert)
 
     if not return_row:
         return None
-    return db.query(CVECache).filter(CVECache.cve_id == cve_id).one()
+    return db.query(CVECache).populate_existing().filter(CVECache.cve_id == cve_id).one()
 
 
 def mark_kev(cve_ids: Iterable[str], db: Session) -> int:
@@ -241,18 +284,20 @@ def mark_kev(cve_ids: Iterable[str], db: Session) -> int:
     ids = list(cve_ids)
     if not ids:
         return 0
-    # Clear stale flags only on rows that changed (avoids full-table lock)
+    # Clear stale flags and reset kev_changed_at on rows removed from KEV
     db.execute(
-        text("UPDATE cve_cache SET is_kev = FALSE WHERE is_kev = TRUE AND cve_id != ALL(:ids)"),
+        text("UPDATE cve_cache SET is_kev = FALSE, kev_changed_at = NULL "
+             "WHERE is_kev = TRUE AND cve_id != ALL(:ids)"),
         {"ids": ids},
     )
-    # Stamp kev_changed_at only for CVEs that are newly becoming KEV
+    # Stamp kev_changed_at only for pre-existing CVEs that are newly becoming KEV
     db.execute(
         text("UPDATE cve_cache SET is_kev = TRUE, kev_changed_at = CURRENT_TIMESTAMP "
-             "WHERE cve_id = ANY(:ids) AND is_kev = FALSE"),
+             "WHERE cve_id = ANY(:ids) AND is_kev = FALSE "
+             "AND first_cached_at < CURRENT_TIMESTAMP - INTERVAL '5 minutes'"),
         {"ids": ids},
     )
-    # Set is_kev=TRUE for already-KEV CVEs without resetting the timestamp
+    # Set is_kev=TRUE for all matching CVEs without resetting the timestamp
     result = db.execute(
         text("UPDATE cve_cache SET is_kev = TRUE WHERE cve_id = ANY(:ids)"),
         {"ids": ids},

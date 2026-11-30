@@ -36,6 +36,8 @@ def upgrade():
 
 
 def downgrade():
-    op.execute("DELETE FROM system_config WHERE key IN ("
-               "'ui.new_match_window_hours', "
-               "'ui.escalation_recency_days')")
+    op.execute(
+        "DELETE FROM system_config WHERE key IN ("
+        "'ui.new_match_window_hours', "
+        "'ui.escalation_recency_days')"
+    )

@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user
 from app.api._intel import IntelFilterParams, build_intel_query, default_since
 from app.database import get_db
-from app.models import CVECache, User
+from app.models import CVECache, CVEAffectedProduct, User
+from app.models.watchlist import UserWatchlistKeyword
 from app.schemas.common import Page
 
 router = APIRouter(prefix="/api/news", tags=["news"])
@@ -33,6 +34,8 @@ class NewsItem(UTCModel):
     epss_score: Optional[float]
     epss_percentile: Optional[float]
     any_field_changed_at: Optional[datetime]
+    matched_keywords: list[str] = []
+    affected_products: list[str] = []
 
 
 
@@ -75,7 +78,7 @@ def _params(
 def news_stats(
     since: Optional[date] = Query(default=None),
     all_time: bool = Query(default=False),
-    watchlist: Optional[str] = Query(default=None, max_length=500),
+    watchlist: Optional[str] = Query(default=None, max_length=5000),
     exclude_unknown: bool = Query(default=True),
     epss_min: Optional[float] = Query(default=None, ge=0.0, le=1.0),
     q: Optional[str] = Query(default=None, max_length=200),
@@ -120,7 +123,7 @@ def list_news(
     since: Optional[date] = Query(default=None),
     all_time: bool = Query(default=False),
     q: Optional[str] = Query(default=None, max_length=200),
-    watchlist: Optional[str] = Query(default=None, max_length=500),
+    watchlist: Optional[str] = Query(default=None, max_length=5000),
     severity: Optional[str] = None,
     kev_only: bool = False,
     changed_only: bool = Query(default=False),
@@ -146,7 +149,50 @@ def list_news(
     )
     total = inner[0][1] if inner else 0
     rows = [row[0] for row in inner]
+
+    all_kws = [
+        k.keyword
+        for k in db.query(UserWatchlistKeyword)
+        .filter(UserWatchlistKeyword.user_id == user.id)
+        .order_by(UserWatchlistKeyword.created_at)
+        .all()
+    ]
+
+    cve_ids = [r.cve_id for r in rows]
+    products_map: dict[str, list[str]] = {}
+    if cve_ids:
+        aff_rows = (
+            db.query(CVEAffectedProduct.cve_id, CVEAffectedProduct.vendor, CVEAffectedProduct.product)
+            .filter(CVEAffectedProduct.cve_id.in_(cve_ids))
+            .all()
+        )
+        for c_id, vendor, product in aff_rows:
+            label = product if vendor == product else f"{vendor}/{product}"
+            lst = products_map.setdefault(c_id, [])
+            if label not in lst:
+                lst.append(label)
+
+    items: list[NewsItem] = []
+    for r in rows:
+        item = NewsItem.model_validate(r)
+        aff = products_map.get(r.cve_id, [])
+        item.affected_products = aff[:5]
+        if all_kws:
+            cve_lower = (r.cve_id or "").lower()
+            desc_lower = (r.description or "").lower()
+            aff_lower = " ".join(aff).lower()
+            item.matched_keywords = [
+                kw
+                for kw in all_kws
+                if (
+                    kw.lower() in cve_lower
+                    or kw.lower() in desc_lower
+                    or (aff_lower and kw.lower() in aff_lower)
+                )
+            ]
+        items.append(item)
+
     return Page[NewsItem](
-        items=[NewsItem.model_validate(r) for r in rows],
+        items=items,
         total=total, page=page, page_size=page_size,
     )

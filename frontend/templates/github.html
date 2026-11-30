@@ -5,12 +5,27 @@
 <div class="page-header">
   <div>
     <div class="page-header-title">GitHub Advisories</div>
-    <div class="page-header-sub">Security advisories from the GitHub Advisory Database (GHSA).</div>
+    <div class="page-header-sub">Security advisories from the GitHub Advisory Database (GHSA). Add watchlist keywords to track packages and repositories.</div>
   </div>
   <div class="page-header-actions">
-    <label class="text-muted text-xs mb-0">Since</label>
-    <input type="date" class="form-control form-control-sm" id="gh-since" style="width:150px">
+    <button id="clear-filters-btn" class="btn btn-sm btn-outline-secondary d-none">Clear filters</button>
+    <div class="form-check mb-0">
+      <input type="checkbox" class="form-check-input" id="all-time-toggle">
+      <label class="form-check-label text-xs" for="all-time-toggle">All time</label>
+    </div>
+    <label class="text-muted text-xs mb-0" for="gh-since">Since</label>
+    <input type="date" class="form-control form-control-sm" id="gh-since" min="2026-05-07" style="width:145px">
+    <div class="dropdown">
+      <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Columns</button>
+      <ul class="dropdown-menu col-toggle-menu" id="gh-col-menu">
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="access" checked> Access</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="cve" checked> CVE</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="packages" checked> Affected packages</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="published" checked> Published</label></li>
+      </ul>
+    </div>
     <button class="btn btn-sm btn-outline-secondary" id="gh-refresh-btn" title="Refresh">Refresh</button>
+    <button class="btn btn-sm btn-outline-secondary" id="export-btn" title="Export current view as CSV">Export CSV</button>
   </div>
 </div>
 
@@ -36,11 +51,11 @@
       <input class="form-control form-control-sm" id="wl-input" placeholder="e.g. lodash, django, log4j…" style="flex:1;min-width:140px;max-width:260px" autocomplete="off">
       <button class="btn btn-sm btn-outline-primary px-2" id="wl-add-btn">Add</button>
     </div>
-    <p class="text-muted text-xs mb-0 mt-1" id="wl-hint" style="min-height:2.4em">Add keywords — matched against advisory summary and affected package names. Shared with CVE Intel.</p>
+    <p class="text-muted text-xs mb-0 mt-1" id="wl-hint" style="min-height:2.4em">Add keywords — matched against advisory summary, CVE/GHSA ID, and affected package names. Shared with CVE Intel.</p>
   </div>
 </div>
 
-<!-- Filters: matches the News page's grouped pattern — Search | Content filters | summary. -->
+<!-- Filters: matches the CVE Intel grouped pattern — Search | Content filters | Time | summary -->
 <div class="card mb-3 filter-bar-card">
   <div class="card-body py-2">
     <div class="d-flex align-items-end flex-wrap" style="gap:8px 12px">
@@ -49,7 +64,7 @@
           <label class="form-label mb-0">Search</label>
           <span class="text-muted" style="font-size:var(--text-xs)">· live</span>
         </div>
-        <input class="form-control form-control-sm" id="filter-q" placeholder="Package name, summary… (use ; for multiple)">
+        <input class="form-control form-control-sm" id="filter-q" placeholder="GHSA ID, CVE ID, package name, or summary… (use ; for multiple terms)">
       </div>
 
       <span class="filter-bar-sep" aria-hidden="true"></span>
@@ -80,9 +95,33 @@
           <option value="actions">Actions</option>
         </select>
       </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-exclude-unknown">
+          <label class="form-check-label text-sm" for="filter-exclude-unknown">Hide unscored</label>
+        </div>
+      </div>
+
+      <span class="filter-bar-sep" aria-hidden="true"></span>
+
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-changed">
+          <label class="form-check-label text-sm" for="filter-changed">Updated (7d)</label>
+        </div>
+      </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-new">
+          <label class="form-check-label text-sm" for="filter-new">New (24h)</label>
+        </div>
+      </div>
 
       <div class="ms-auto" style="padding-bottom:6px">
-        <span class="text-muted text-xs" id="gh-summary">—</span>
+        <span class="text-muted text-xs" id="gh-filter-count">—</span>
       </div>
     </div>
   </div>
@@ -90,31 +129,32 @@
 
 <!-- Table -->
 <div class="card mb-3">
-  <div class="card-body p-0">
+  <div class="card-body p-0 overflow-x-auto">
     <table class="table table-sm table-hover mb-0" id="gh-table" style="table-layout:fixed;width:100%">
       <thead class="table-light">
         <tr>
-          <th style="width:160px">GHSA ID</th>
-          <th style="width:100px">Severity</th>
-          <th style="width:120px">CVE</th>
+          <th style="width:165px">GHSA ID</th>
+          <th style="width:105px">Severity</th>
+          <th style="width:115px" data-col="access">Access</th>
+          <th style="width:130px" data-col="cve">CVE</th>
           <th>Summary</th>
-          <th style="width:320px;max-width:320px">Affected packages</th>
-          <th style="width:110px">Published</th>
+          <th style="width:270px;max-width:270px" data-col="packages">Affected packages</th>
+          <th style="width:100px" data-col="published">Published</th>
         </tr>
       </thead>
       <tbody id="gh-tbody">
-        <tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr>
+        <tr><td colspan="7" class="text-center text-muted py-4">Loading…</td></tr>
       </tbody>
     </table>
   </div>
+  <div class="card-footer d-flex justify-content-between align-items-center">
+    <span class="text-muted text-xs" id="gh-summary">—</span>
+    <nav><ul class="pagination pagination-sm mb-0" id="gh-pagination"></ul></nav>
+  </div>
 </div>
-
-<!-- Pagination -->
-<nav class="d-flex justify-content-center mt-2">
-  <ul class="pagination pagination-sm" id="gh-pagination"></ul>
-</nav>
 
 {% endblock %}
 {% block scripts %}
+<script>window._ghWindowDays = {{ gh_window_days | default(30) }};</script>
 <script src="/static/js/github.js?v={{ sv }}" defer></script>
 {% endblock %}

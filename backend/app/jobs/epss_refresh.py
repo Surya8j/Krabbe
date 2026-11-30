@@ -16,7 +16,7 @@ from app.services.epss_client import fetch_epss_scores
 @tracked_job("epss_refresh")
 def epss_refresh(db: Session, run_id: int) -> dict:
     cve_ids = [r[0] for r in db.query(CVECache.cve_id)
-               .filter(CVECache.is_rejected == False)  # noqa: E712
+               .filter(CVECache.is_rejected.isnot(True))
                .yield_per(5000)]
     if not cve_ids:
         return {"items_processed": 0}

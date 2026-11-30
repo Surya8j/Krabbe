@@ -1,3 +1,5 @@
+"use strict";
+
 let _state = { page: 1, page_size: 50 };
 let _feedSeq = 0;
 let _statsSeq = 0;
@@ -7,32 +9,65 @@ let _watchlist = [];
 let _wlActive = false;
 let _selectAllPages = false;
 let _totalMatchingCount = 0;
+let _lastItems = [];
 // Set of cve_ids the user has ignored in this session (server-authoritative, cached here)
 let _ignored = new Set();
 window._ignored = _ignored;
-// Timestamp of the last completed manual scan — CVEs cached after this are NEW
-// localStorage keys (per-user fast cache — source of truth is the server)
-const PREF_KEY     = () => "u" + window._uid + "_intel_prefs";
 
-const escHtml = window.escapeHtml;
+const PREF_KEY = () => "u" + window._uid + "_intel_prefs";
+const escHtml = window.escapeHtml || (s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"));
 
-function _showSkeletonFeed(feed, n) {
+function _relTime(iso) {
+  if (!iso) return "—";
+  const d = window.parseUtc(iso);
+  if (!d || isNaN(d)) return iso;
+  const sec = Math.floor((Date.now() - d) / 1000);
+  if (sec < 60) return "just now";
+  if (sec < 3600) return Math.floor(sec / 60) + "m ago";
+  if (sec < 86400) return Math.floor(sec / 3600) + "h ago";
+  if (sec < 86400 * 30) return Math.floor(sec / 86400) + "d ago";
+  return d.toLocaleDateString();
+}
+
+function _fmtDate(iso) {
+  if (!iso) return "";
+  const d = window.parseUtc(iso);
+  if (!d || isNaN(d)) return iso;
+  return d.toISOString().slice(0, 10);
+}
+
+function _sevBadge(sev, score) {
+  const span = document.createElement("span");
+  const s = (sev || "UNKNOWN").toUpperCase();
+  span.className = "badge severity-" + s;
+  const name = s.charAt(0) + s.slice(1).toLowerCase();
+  span.textContent = score != null ? name + " " + score : name;
+  return span;
+}
+
+function _showSkeletonTable(tbody, rows = 10) {
   const frag = document.createDocumentFragment();
-  const widths = ["110px","65px","45px"];
-  for (let i = 0; i < n; i++) {
-    const c = document.createElement("div");
-    c.className = "card mb-3";
-    c.innerHTML =
-      '<div class="card-body">' +
-        '<div class="d-flex gap-2 mb-2">' +
-          widths.map(w => '<span class="skeleton sk-line" style="width:' + w + '"></span>').join("") +
-        '</div>' +
-        '<div class="skeleton sk-line mb-2" style="width:100%"></div>' +
-        '<div class="skeleton sk-line" style="width:' + (62 + (i % 3) * 12) + '%"></div>' +
-      '</div>';
-    frag.appendChild(c);
+  for (let i = 0; i < rows; i++) {
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      '<td class="ignore-col' + (_wlActive ? '' : ' d-none') + '"><span class="skeleton sk-line" style="width:16px;height:16px;display:inline-block"></span></td>' +
+      '<td><span class="skeleton sk-line" style="width:110px;height:14px;display:inline-block"></span></td>' +
+      '<td><span class="skeleton sk-line" style="width:65px;height:14px;display:inline-block"></span></td>' +
+      '<td data-col="access"><span class="skeleton sk-line" style="width:72px;height:14px;display:inline-block"></span></td>' +
+      '<td data-col="kev_epss"><span class="skeleton sk-line" style="width:55px;height:14px;display:inline-block"></span></td>' +
+      '<td><div class="skeleton sk-line mb-1" style="width:90%"></div><div class="skeleton sk-line" style="width:' + (55 + (i % 4) * 10) + '%"></div></td>' +
+      '<td data-col="published"><span class="skeleton sk-line" style="width:60px;height:14px;display:inline-block"></span></td>' +
+      '<td class="ignore-col' + (_wlActive ? '' : ' d-none') + '"><span class="skeleton sk-line" style="width:40px;height:14px;display:inline-block"></span></td>';
+    frag.appendChild(tr);
   }
-  feed.replaceChildren(frag);
+  tbody.replaceChildren(frag);
+}
+
+function _toggleIgnoreColumns(show) {
+  document.querySelectorAll(".ignore-col").forEach(el => {
+    el.classList.toggle("d-none", !show);
+  });
+  _showIgnoreToolbar(show);
 }
 
 // ── Watchlist — server-backed, localStorage as render cache ───────────────
@@ -46,11 +81,18 @@ function _loadWlCache() {
 }
 
 async function fetchWatchlist() {
+  const prevLen = _watchlist.length;
   const res = await api("/api/watchlist");
   if (!res.ok) return;
   _watchlist = await res.json();
   _saveWlCache();
   renderWatchlistTags();
+  if (_wlActive && prevLen === 0 && _watchlist.length > 0) {
+    reload();
+  } else if (_lastItems.length > 0) {
+    const tbody = document.getElementById("news-tbody");
+    if (tbody) _renderTable(_lastItems, tbody);
+  }
 }
 
 function renderWatchlistTags() {
@@ -89,6 +131,7 @@ function renderWatchlistTags() {
         if (_wlActive) {
           _wlActive = false;
           renderWatchlistTags();
+          _toggleIgnoreColumns(false);
         }
         reload();
         q.focus();
@@ -99,6 +142,8 @@ function renderWatchlistTags() {
 
   const filterBtn = document.getElementById("wl-filter-btn");
   const active = _wlActive && _watchlist.length > 0;
+  window._wlActive = active;
+  _toggleIgnoreColumns(active);
   filterBtn.className = active
     ? "btn btn-sm btn-primary py-0 px-2"
     : "btn btn-sm btn-outline-secondary py-0 px-2";
@@ -108,9 +153,9 @@ function renderWatchlistTags() {
   if (_watchlist.length > 0 && _wlActive) {
     hint.textContent = "Feed and stats filtered to " + _watchlist.length + " watchlist keyword(s). Click the button to turn off.";
   } else if (_watchlist.length > 0) {
-    hint.textContent = _watchlist.length + " keyword(s) saved. Click \"Filter by watchlist\" to apply.";
+    hint.textContent = _watchlist.length + " keyword(s) saved. Click \"Filter by watchlist\" to apply, or click any keyword pill to search it.";
   } else {
-    hint.textContent = "Add keywords — matched against CVE ID and description anywhere.";
+    hint.textContent = "Add keywords — matched against CVE ID and description anywhere. Shared with GitHub Advisories.";
   }
 }
 
@@ -127,6 +172,7 @@ async function addKeyword() {
   input.value = "";
   renderWatchlistTags();
   if (_wlActive) reload();
+  else if (_lastItems.length > 0) _renderTable(_lastItems, document.getElementById("news-tbody"));
 
   const res = await api("/api/watchlist", {
     method: "POST",
@@ -144,26 +190,38 @@ async function addKeyword() {
     _watchlist = _watchlist.filter(e => !(e.keyword === kw && e.id === null));
     _saveWlCache();
     renderWatchlistTags();
-    toast("Failed to save keyword", "danger");
+    await window.apiErrorToast(res, "Failed to save keyword");
   }
 }
 
 async function removeKeyword(entry) {
   // Optimistic remove
   _watchlist = _watchlist.filter(e => e !== entry);
+  if (!_watchlist.length && _wlActive) {
+    _wlActive = false;
+    _toggleIgnoreColumns(false);
+  }
+  const qInput = document.getElementById("filter-q");
+  if (qInput && qInput.value.trim().toLowerCase() === (entry.keyword || "").toLowerCase()) {
+    qInput.value = "";
+  }
   _saveWlCache();
   renderWatchlistTags();
-  if (_wlActive) reload();
 
-  if (!entry.id) return;  // was never persisted
+  if (!entry.id) {
+    reload();
+    return;
+  }
   const res = await api("/api/watchlist/" + entry.id, { method: "DELETE" });
   if (!res.ok && res.status !== 404) {
     // Rollback
     _watchlist.push(entry);
     _saveWlCache();
     renderWatchlistTags();
-    toast("Failed to remove keyword", "danger");
+    await window.apiErrorToast(res, "Failed to remove keyword");
+    return;
   }
+  reload();
 }
 
 // ── Ignore list ────────────────────────────────────────────────────────────
@@ -173,12 +231,13 @@ async function fetchIgnored() {
   if (!res.ok) return;
   const ids = await res.json();
   _ignored = new Set(ids);
+  window._ignored = _ignored;
 }
 
 window.ignoreCve = async function ignoreCve(cveId) {
   _ignored.add(cveId);
-  const card = document.querySelector('[data-cve-card="' + cveId + '"]');
-  if (card) card.remove();
+  const row = document.querySelector('tr[data-cve-row="' + cveId + '"]');
+  if (row) row.remove();
   _updateSelectedCount();
   const res = await api("/api/watchlist/ignore", {
     method: "POST",
@@ -186,11 +245,12 @@ window.ignoreCve = async function ignoreCve(cveId) {
   });
   if (!res.ok) {
     _ignored.delete(cveId);
-    toast("Failed to ignore CVE", "danger");
+    await window.apiErrorToast(res, "Failed to ignore CVE");
     reload();
     return;
   }
   loadStats();
+  loadFeed();
   // Offer one-click undo for ~7 s — operators clicking the wrong row is the
   // single most common "wait I didn't mean to" panic on this feed.
   window.actionToast("Ignored " + cveId, {
@@ -202,20 +262,19 @@ window.ignoreCve = async function ignoreCve(cveId) {
         _ignored.delete(cveId);
         toast("Restored " + cveId, "success", 2500);
         reload();
-        loadStats();
       } else {
-        toast("Undo failed", "danger");
+        await window.apiErrorToast(r, "Undo failed");
       }
     },
   });
-}
+};
 
 async function bulkIgnoreCves(cveIds) {
   if (!cveIds.length) return;
   cveIds.forEach(id => {
     _ignored.add(id);
-    const card = document.querySelector('[data-cve-card="' + id + '"]');
-    if (card) card.remove();
+    const row = document.querySelector('tr[data-cve-row="' + id + '"]');
+    if (row) row.remove();
   });
   _updateSelectedCount();
   document.getElementById("select-all-cb").checked = false;
@@ -224,11 +283,12 @@ async function bulkIgnoreCves(cveIds) {
     body: JSON.stringify({ cve_ids: cveIds }),
   });
   if (!res.ok) {
-    toast("Bulk ignore failed", "danger");
+    await window.apiErrorToast(res, "Bulk ignore failed");
     cveIds.forEach(id => _ignored.delete(id));
     reload();
   } else {
     loadStats();
+    loadFeed();
   }
 }
 
@@ -277,10 +337,12 @@ function _updateSelectedCount() {
 
 function _showIgnoreToolbar(show) {
   const tb = document.getElementById("ignore-toolbar");
+  if (!tb) return;
   tb.classList.toggle("d-none", !show);
   if (!show) {
     _selectAllPages = false;
-    document.getElementById("select-all-cb").checked = false;
+    const selectAllCb = document.getElementById("select-all-cb");
+    if (selectAllCb) selectAllCb.checked = false;
     _updateSelectedCount();
   }
 }
@@ -301,11 +363,53 @@ async function bulkIgnoreByFilter() {
     reload();
     loadStats();
   } else {
-    toast("Bulk ignore failed", "danger");
+    await window.apiErrorToast(res, "Bulk ignore failed");
   }
 }
 
 // ── Preferences ────────────────────────────────────────────────────────────
+
+function _hasNonDefaultFilters() {
+  const q = document.getElementById("filter-q").value.trim();
+  const sev = document.getElementById("filter-severity").value;
+  const epss = document.getElementById("filter-epss").value;
+  const kev = document.getElementById("filter-kev").checked;
+  const changed = document.getElementById("filter-changed").checked;
+  const newOnly = document.getElementById("filter-new").checked;
+  const allTime = document.getElementById("all-time-toggle").checked;
+  const excUnknown = document.getElementById("filter-exclude-unknown").checked;
+  const since = document.getElementById("news-since").value;
+  return Boolean(
+    q || sev || epss || kev || changed || newOnly || allTime || _wlActive || !excUnknown ||
+    (since && since !== _defaultSinceDate())
+  );
+}
+
+function updateClearBtn() {
+  const btn = document.getElementById("clear-filters-btn");
+  if (btn) btn.classList.toggle("d-none", !_hasNonDefaultFilters());
+}
+
+function clearFilters() {
+  document.getElementById("filter-q").value = "";
+  document.getElementById("filter-severity").value = "";
+  document.getElementById("filter-epss").value = "";
+  document.getElementById("filter-kev").checked = false;
+  document.getElementById("filter-changed").checked = false;
+  document.getElementById("filter-new").checked = false;
+  document.getElementById("all-time-toggle").checked = false;
+  document.getElementById("filter-exclude-unknown").checked = true;
+  document.getElementById("news-since").value = _defaultSinceDate();
+  if (_wlActive) {
+    _wlActive = false;
+    renderWatchlistTags();
+    _toggleIgnoreColumns(false);
+  }
+  updateSinceInput();
+  localStorage.removeItem(PREF_KEY());
+  updateClearBtn();
+  reload();
+}
 
 function savePrefs() {
   localStorage.setItem(PREF_KEY(), JSON.stringify({
@@ -318,12 +422,14 @@ function savePrefs() {
     new_only:        document.getElementById("filter-new").checked,
     exclude_unknown: document.getElementById("filter-exclude-unknown").checked,
   }));
+  updateClearBtn();
 }
 
 function _defaultSinceDate() {
   const d = new Date();
   d.setDate(d.getDate() - (window._newsWindowDays || 90));
-  return d.toISOString().slice(0, 10);
+  const iso = d.toISOString().slice(0, 10);
+  return iso < "2026-05-07" ? "2026-05-07" : iso;
 }
 
 function restorePrefs() {
@@ -340,6 +446,7 @@ function restorePrefs() {
     if (p.exclude_unknown !== undefined) document.getElementById("filter-exclude-unknown").checked = p.exclude_unknown;
   } catch (_) {}
   updateSinceInput();
+  updateClearBtn();
 }
 
 function updateSinceInput() {
@@ -362,9 +469,6 @@ function _getNewsFilterParams() {
   const excUnknown  = document.getElementById("filter-exclude-unknown").checked;
   if (q)        p.set("q", q);
   if (severity) p.set("severity", severity);
-  // Match the feed/stats param name. Export + bulk-ignore-by-filter used to
-  // drift on "kev" vs "kev_only" — both endpoints now read kev_only, so this
-  // single param feeds the feed, the export CSV, and "ignore all matching".
   if (kev)      p.set("kev_only", "true");
   if (changed)  p.set("changed_only", "true");
   if (newOnly)  p.set("new_only", "true");
@@ -425,6 +529,235 @@ async function loadStats() {
   document.getElementById("stat-kev").textContent      = d.kev.toLocaleString();
 }
 
+function _renderTable(items, tbody) {
+  tbody.replaceChildren();
+
+  if (!items || items.length === 0) {
+    window.renderEmptyState(tbody, {
+      icon: "search",
+      title: "No CVEs match your filters",
+      sub: "Try widening the date range, dropping the watchlist filter, or lowering the EPSS threshold.",
+      cta: _hasNonDefaultFilters()
+        ? { label: "Clear filters", variant: "outline-secondary", onClick: clearFilters }
+        : undefined,
+      colspan: _wlActive ? 8 : 6,
+    });
+    return;
+  }
+
+  const wlTerms = _watchlist.length
+    ? _watchlist.map(e => e.keyword.toLowerCase())
+    : [];
+
+  const _24hAgo = new Date(Date.now() - 24 * 3600 * 1000);
+  const _7dAgo  = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+  const _toUtc = s => window.parseUtc(s);
+
+  const frag = document.createDocumentFragment();
+
+  items.forEach(item => {
+    const tr = document.createElement("tr");
+    tr.dataset.cveRow = item.cve_id;
+
+    // 1. Selection Checkbox
+    const tdCb = document.createElement("td");
+    tdCb.className = "ignore-col" + (_wlActive ? "" : " d-none");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.className = "form-check-input cve-select-cb";
+    cb.dataset.cveId = item.cve_id;
+    tdCb.appendChild(cb);
+    tr.appendChild(tdCb);
+
+    // 2. CVE ID + NEW / CHANGED Badges
+    const tdId = document.createElement("td");
+    const btnId = document.createElement("button");
+    btnId.type = "button";
+    btnId.className = "btn btn-link btn-sm p-0 font-monospace text-xs fw-semibold";
+    btnId.textContent = item.cve_id;
+    btnId.addEventListener("click", () => {
+      if (typeof window.openCveDetail === "function") {
+        window.openCveDetail(item.cve_id);
+      }
+    });
+    tdId.appendChild(btnId);
+
+    const isNew = item.first_cached_at && _toUtc(item.first_cached_at) > _24hAgo;
+    const isChanged = !isNew && item.any_field_changed_at && _toUtc(item.any_field_changed_at) > _7dAgo;
+
+    if (isNew) {
+      const newBadge = document.createElement("span");
+      newBadge.className = "badge badge-new ms-1";
+      newBadge.textContent = "NEW";
+      tdId.appendChild(newBadge);
+    } else if (isChanged) {
+      const changedBadge = document.createElement("span");
+      changedBadge.className = "badge badge-changed ms-1";
+      changedBadge.textContent = "CHANGED";
+      tdId.appendChild(changedBadge);
+    }
+    tr.appendChild(tdId);
+
+    // 3. Severity
+    const tdSev = document.createElement("td");
+    tdSev.appendChild(_sevBadge(item.severity, item.cvss_v3_score));
+    tr.appendChild(tdSev);
+
+    // 4. Access (Attacker × creds)
+    const tdAccess = document.createElement("td");
+    tdAccess.dataset.col = "access";
+    const accNode = typeof window.cvssAccessBadgeNode === "function"
+      ? window.cvssAccessBadgeNode(item.cvss_v3_vector)
+      : null;
+    if (accNode) {
+      tdAccess.appendChild(accNode);
+    } else {
+      tdAccess.className = "text-muted text-xs";
+      tdAccess.textContent = "—";
+    }
+    tr.appendChild(tdAccess);
+
+    // 5. KEV / EPSS
+    const tdKevEpss = document.createElement("td");
+    tdKevEpss.dataset.col = "kev_epss";
+    if (item.is_kev) {
+      const kevBadge = document.createElement("span");
+      kevBadge.className = "badge kev-badge me-1";
+      kevBadge.title = "CISA Known Exploited Vulnerability";
+      kevBadge.textContent = "KEV";
+      tdKevEpss.appendChild(kevBadge);
+    }
+    if (item.epss_score != null) {
+      const epssWrap = document.createElement("span");
+      epssWrap.className = "font-monospace";
+      epssWrap.innerHTML = window.epssBadgeHtml(item.epss_score, { bare: true });
+      tdKevEpss.appendChild(epssWrap);
+    }
+    if (!item.is_kev && item.epss_score == null) {
+      tdKevEpss.className = "text-muted text-xs";
+      tdKevEpss.textContent = "—";
+    }
+    tr.appendChild(tdKevEpss);
+
+    // 6. Description
+    const tdDesc = document.createElement("td");
+    const descText = item.description || "";
+    const sumLine = document.createElement("div");
+    sumLine.style.cssText = "font-weight:500;cursor:pointer";
+    let firstSentence = descText.split(/(?<=[.?!])\s+/)[0] || descText;
+    if (firstSentence.length > 110) firstSentence = firstSentence.slice(0, 110) + "…";
+    sumLine.textContent = firstSentence || "No description provided.";
+    sumLine.addEventListener("click", () => {
+      if (typeof window.openCveDetail === "function") {
+        window.openCveDetail(item.cve_id);
+      }
+    });
+    tdDesc.appendChild(sumLine);
+
+    if (descText && descText !== firstSentence) {
+      const descLine = document.createElement("div");
+      descLine.style.cssText = "color:var(--text-muted);font-size:var(--text-xs);"
+        + "line-height:1.3;margin-top:2px;display:-webkit-box;"
+        + "-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer";
+      descLine.textContent = descText;
+      descLine.addEventListener("click", () => {
+        if (typeof window.openCveDetail === "function") {
+          window.openCveDetail(item.cve_id);
+        }
+      });
+      tdDesc.appendChild(descLine);
+    }
+    if (descText) {
+      tdDesc.title = descText;
+    }
+
+    // Keyword, Product & CWE tag pills
+    const affList = Array.isArray(item.affected_products) ? item.affected_products : [];
+    const affText = affList.join(" ").toLowerCase();
+    const clientHits = wlTerms.filter(k =>
+      (item.cve_id || "").toLowerCase().includes(k) ||
+      (descText || "").toLowerCase().includes(k) ||
+      (affText && affText.includes(k))
+    );
+    const activeWlSet = new Set(wlTerms);
+    const serverHits = (Array.isArray(item.matched_keywords) ? item.matched_keywords : [])
+      .filter(k => !_watchlist.length || activeWlSet.has(String(k).toLowerCase()));
+    const seenKw = new Set();
+    const wlHits = [];
+    [...serverHits, ...clientHits].forEach(k => {
+      const low = String(k).toLowerCase();
+      if (!seenKw.has(low)) {
+        seenKw.add(low);
+        wlHits.push(k);
+      }
+    });
+
+    const cweList = Array.isArray(item.cwe_ids) ? item.cwe_ids.filter(Boolean) : [];
+
+    if (wlHits.length > 0 || affList.length > 0 || cweList.length > 0) {
+      const tagRow = document.createElement("div");
+      tagRow.className = "feed-tag-row";
+
+      wlHits.forEach(k => {
+        const tag = document.createElement("span");
+        tag.className = "wl-row-pill";
+        tag.title = "Matches watchlist keyword: " + k;
+        tag.textContent = "★ " + k;
+        tagRow.appendChild(tag);
+      });
+
+      affList.slice(0, 3).forEach(prod => {
+        const prodBadge = document.createElement("span");
+        prodBadge.className = "prod-row-pill";
+        prodBadge.title = "Affected vendor/product";
+        prodBadge.textContent = prod;
+        tagRow.appendChild(prodBadge);
+      });
+
+      cweList.slice(0, 3).forEach(c => {
+        const cweBadge = document.createElement("span");
+        cweBadge.className = "cwe-row-pill";
+        cweBadge.title = "Weakness enumeration";
+        cweBadge.textContent = c;
+        tagRow.appendChild(cweBadge);
+      });
+
+      tdDesc.appendChild(tagRow);
+    }
+    tr.appendChild(tdDesc);
+
+    // 7. Published
+    const tdPub = document.createElement("td");
+    tdPub.dataset.col = "published";
+    tdPub.className = "text-xs text-muted";
+    tdPub.textContent = _relTime(item.published_date);
+    if (item.published_date) {
+      tdPub.title = _fmtDate(item.published_date);
+    }
+    tr.appendChild(tdPub);
+
+    // 8. Action (Ignore button)
+    const tdAct = document.createElement("td");
+    tdAct.className = "ignore-col text-end pe-3" + (_wlActive ? "" : " d-none");
+    const ignBtn = document.createElement("button");
+    ignBtn.type = "button";
+    ignBtn.className = "btn btn-sm btn-link text-muted p-0 text-xs";
+    ignBtn.textContent = "Ignore";
+    ignBtn.title = "Ignore from watchlist";
+    ignBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ignoreCve(item.cve_id);
+    });
+    tdAct.appendChild(ignBtn);
+    tr.appendChild(tdAct);
+
+    frag.appendChild(tr);
+  });
+
+  tbody.appendChild(frag);
+}
+
 async function loadFeed() {
   const q       = document.getElementById("filter-q").value.trim();
   const sev     = document.getElementById("filter-severity").value;
@@ -446,116 +779,39 @@ async function loadFeed() {
   if (_wlActive && _watchlist.length) p.set("watchlist", _watchlist.map(e => e.keyword).join(","));
   if (!document.getElementById("filter-exclude-unknown").checked) p.set("exclude_unknown", "false");
 
-  const feed = document.getElementById("news-feed");
-  const summary = document.getElementById("news-summary");
+  const tbody = document.getElementById("news-tbody");
+  const newsSummary = document.getElementById("news-summary");
+  const filterCount = document.getElementById("news-filter-count");
   const seq = ++_feedSeq;
-  _showSkeletonFeed(feed, 7);
+  _showSkeletonTable(tbody, 10);
 
   const res = await api("/api/news?" + p);
   if (seq !== _feedSeq) return;
   if (!res.ok) {
-    feed.innerHTML = '<div class="text-center text-danger py-5">Failed to load.</div>';
+    tbody.innerHTML = '<tr><td colspan="' + (_wlActive ? 8 : 6) + '" class="text-center text-danger py-4">Failed to load.</td></tr>';
     return;
   }
   const data = await res.json();
 
   _totalMatchingCount = data.total;
-  const newsSummary = document.getElementById("news-summary");
   if (data.total === 0) {
-    newsSummary.textContent = "0 CVEs";
+    if (newsSummary) newsSummary.textContent = "0 CVEs";
+    if (filterCount) filterCount.textContent = "0 CVEs";
   } else {
     const start = (data.page - 1) * _state.page_size + 1;
     const end = start + data.items.length - 1;
-    newsSummary.textContent = start + "–" + end + " of " + data.total.toLocaleString() + " CVE(s) · page " + data.page;
+    const word = data.total === 1 ? "CVE" : "CVEs";
+    if (newsSummary) newsSummary.textContent = start + "–" + end + " of " + data.total.toLocaleString() + " " + word + " · page " + data.page;
+    if (filterCount) filterCount.textContent = data.total.toLocaleString() + " " + word;
   }
 
-  if (!data.items.length) {
-    window.renderEmptyState(feed, {
-      icon: "search",
-      title: "No CVEs match your filters",
-      sub: "Try widening the date range, dropping the watchlist filter, or lowering the EPSS threshold.",
-    });
-    document.getElementById("news-pagination").replaceChildren();
-    return;
-  }
+  _lastItems = data.items || [];
+  _renderTable(_lastItems, tbody);
+  _toggleIgnoreColumns(_wlActive);
 
-  const wlTerms = _watchlist.length
-    ? _watchlist.map(e => e.keyword.toLowerCase())
-    : [];
-
-  _showIgnoreToolbar(_wlActive);
-
-  const fragment = document.createDocumentFragment();
-
-  data.items.forEach(item => {
-    const sev      = item.severity || "UNKNOWN";
-    const sevColor = { CRITICAL: "var(--sev-critical)", HIGH: "var(--sev-high)", MEDIUM: "var(--sev-medium)", LOW: "var(--sev-low)", UNKNOWN: "var(--sev-unknown)" }[sev] || "var(--text-muted)";
-    const pubDate  = item.published_date ? new Date(item.published_date) : null;
-    const relTime  = pubDate ? window.formatRelativeTime(item.published_date) : "—";
-    const absDate  = pubDate ? pubDate.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
-    const desc     = item.description
-      ? escHtml(item.description.slice(0, 260)) + (item.description.length > 260 ? "…" : "")
-      : "<em class='text-muted'>No description.</em>";
-    const cwes = (item.cwe_ids && item.cwe_ids.length)
-      ? item.cwe_ids.slice(0, 3).map(c => '<span class="badge bg-light text-dark me-1 small">' + escHtml(c) + "</span>").join("")
-      : "";
-
-    const wlHits = wlTerms.filter(k =>
-      (item.cve_id || "").toLowerCase().includes(k) ||
-      (item.description || "").toLowerCase().includes(k)
-    );
-    const isWlHit = wlHits.length > 0;
-    const newWindowHours = window._newMatchWindowHours || 168;
-    const _newWindowAgo = new Date(Date.now() - newWindowHours * 3600 * 1000);
-    const _7dAgo  = new Date(Date.now() - 7 * 24 * 3600 * 1000);
-    const isNew     = item.first_cached_at && new Date(item.first_cached_at) > _newWindowAgo;
-    const isChanged = !isNew && item.any_field_changed_at && new Date(item.any_field_changed_at) > _7dAgo;
-
-    const card = document.createElement("div");
-    card.className = "card mb-3";
-    card.dataset.cveCard = item.cve_id;
-    card.style.position = "relative";
-    card.style.overflow = "hidden";
-    if (!isNew && !isChanged) card.style.borderLeft = "3px solid " + (isWlHit ? "var(--accent)" : sevColor);
-
-    const cbHtml = _wlActive
-      ? '<div class="form-check mb-0 flex-shrink-0 me-1"><input class="form-check-input cve-select-cb" type="checkbox" data-cve-id="' + escHtml(item.cve_id) + '" style="cursor:pointer"></div>'
-      : "";
-    const ignoreBtn = _wlActive
-      ? '<button class="btn btn-sm btn-link text-muted p-0 ms-2 ignore-btn" style="font-size:0.75rem;line-height:1" data-cve-id="' + escHtml(item.cve_id) + '" title="Ignore this CVE">Ignore</button>'
-      : "";
-
-    const epssBadge = window.epssBadgeHtml(item.epss_score);
-
-    const newStrip = window.newStripHtml(isNew ? "new" : isChanged ? "changed" : null);
-
-    card.innerHTML =
-      newStrip +
-      '<div class="card-body py-2 px-3" style="' + (isNew || isChanged ? 'margin-left:18px;' : '') + '">' +
-        '<div class="d-flex align-items-start gap-2 flex-wrap">' +
-          cbHtml +
-          '<a href="#" class="fw-bold text-decoration-none" data-cve="' + escHtml(item.cve_id) + '" style="color:' + sevColor + ';font-size:0.92rem">' + escHtml(item.cve_id) + '</a>' +
-          '<span class="badge severity-' + sev + '">' + sev + (item.cvss_v3_score != null ? " " + item.cvss_v3_score : "") + '</span>' +
-          epssBadge +
-          (item.is_kev ? '<span class="badge kev-badge">KEV</span>' : '') +
-          (cvssAccessLabel(item.cvss_v3_vector) ? '<span style="font-size:var(--text-xs);color:var(--text-muted);font-weight:500" title="Attack vector · privileges required">' + cvssAccessLabel(item.cvss_v3_vector) + '</span>' : '') +
-          wlHits.map(k => '<span class="badge me-1" style="background:transparent;color:var(--accent);border:1px solid var(--accent)" title="Matches watchlist keyword">★ ' + escHtml(k) + '</span>').join("") +
-          cwes +
-          ignoreBtn +
-          '<span class="ms-auto text-muted small" title="' + absDate + '">' + relTime + '</span>' +
-        '</div>' +
-        '<p class="mb-0 mt-1 small text-secondary" style="line-height:1.4">' + desc + '</p>' +
-      '</div>';
-
-    fragment.appendChild(card);
-  });
-
-  feed.replaceChildren(fragment);
-  feed.classList.remove("fade-in");
-  void feed.offsetWidth;
-  feed.classList.add("fade-in");
   window.renderPagination("news-pagination", data, {
     scrollTop: true,
+    hideIfSingle: false,
     onPage: (p) => { _state.page = p; loadFeed(); },
   });
 }
@@ -609,14 +865,18 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!_watchlist.length) return;
     _wlActive = !_wlActive;
     renderWatchlistTags();
+    _toggleIgnoreColumns(_wlActive);
     reload();
   });
 
-  document.getElementById("select-all-cb").addEventListener("change", function() {
-    _selectAllPages = false;
-    document.querySelectorAll(".cve-select-cb").forEach(cb => cb.checked = this.checked);
-    _updateSelectedCount();
-  });
+  const selectAllCb = document.getElementById("select-all-cb");
+  if (selectAllCb) {
+    selectAllCb.addEventListener("change", function() {
+      _selectAllPages = false;
+      document.querySelectorAll(".cve-select-cb").forEach(cb => cb.checked = this.checked);
+      _updateSelectedCount();
+    });
+  }
 
   document.getElementById("bulk-ignore-btn").addEventListener("click", () => {
     if (_selectAllPages) {
@@ -627,11 +887,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Shift-click range selection across the dynamically rendered cards.
-  // Anchor is the last cve-select-cb the user clicked without shift; cleared
-  // on feed re-render so we don't span a range across stale checkboxes.
+  // Shift-click range selection across table checkboxes
   let _shiftAnchor = null;
-  document.getElementById("news-feed").addEventListener("click", e => {
+  const tbody = document.getElementById("news-tbody");
+  tbody.addEventListener("click", e => {
     const cb = e.target.closest(".cve-select-cb");
     if (!cb) return;
     if (e.shiftKey && _shiftAnchor && _shiftAnchor !== cb && document.body.contains(_shiftAnchor)) {
@@ -648,14 +907,39 @@ document.addEventListener("DOMContentLoaded", () => {
     _selectAllPages = false;
     _updateSelectedCount();
   });
-  // Delegated handlers for dynamically rendered feed cards
-  document.getElementById("news-feed").addEventListener("change", e => {
+
+  tbody.addEventListener("change", e => {
     if (e.target.classList.contains("cve-select-cb")) _updateSelectedCount();
   });
-  document.getElementById("news-feed").addEventListener("click", e => {
-    const btn = e.target.closest(".ignore-btn");
-    if (btn) { e.preventDefault(); e.stopPropagation(); ignoreCve(btn.dataset.cveId); }
-  });
+
+  const clearBtn = document.getElementById("clear-filters-btn");
+  if (clearBtn) clearBtn.addEventListener("click", clearFilters);
+
+  // Column visibility toggle
+  (function () {
+    const STORE_KEY = "news_col_vis";
+    const table = document.getElementById("news-table");
+    const menu = document.getElementById("news-col-menu");
+    if (!table || !menu) return;
+    function applyVisibility(col, visible) {
+      table.classList.toggle("hide-col-" + col, !visible);
+    }
+    function saveVis() {
+      const state = {};
+      menu.querySelectorAll("input[data-col]").forEach(cb => { state[cb.dataset.col] = cb.checked; });
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    }
+    try {
+      const state = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+      menu.querySelectorAll("input[data-col]").forEach(cb => {
+        if (cb.dataset.col in state) cb.checked = state[cb.dataset.col];
+        applyVisibility(cb.dataset.col, cb.checked);
+      });
+    } catch (_) {}
+    menu.querySelectorAll("input[data-col]").forEach(cb => {
+      cb.addEventListener("change", () => { applyVisibility(cb.dataset.col, cb.checked); saveVis(); });
+    });
+  })();
 
   document.getElementById("all-time-toggle").addEventListener("change", () => {
     updateSinceInput();
@@ -690,5 +974,6 @@ document.addEventListener("DOMContentLoaded", () => {
     _qTimer = setTimeout(reload, 300);
   });
 
-  window._onScanComplete = function () { reload(); };
+  window._onScanComplete = function () { fetchWatchlist(); reload(); };
 });
+

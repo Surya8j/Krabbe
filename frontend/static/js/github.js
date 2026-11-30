@@ -1,22 +1,20 @@
 "use strict";
 
-const _state = {
-  page: 1,
-  pageSize: 50,
-  severity: "",
-  ecosystem: "",
-  q: "",
-  since: "",
-  watchlistFilter: false,
-  watchlistKeywords: [],
-};
-
+let _state = { page: 1, pageSize: 50 };
 let _feedSeq = 0;
+let _statsSeq = 0;
+let _watchlist = [];
+let _wlActive = false;
+let _lastItems = [];
+
+const PREF_KEY = () => "u" + (window._uid || "0") + "_github_prefs";
+const WL_COLLAPSE_KEY = () => "u" + (window._uid || "0") + "_wl_collapsed_github";
+const escHtml = window.escapeHtml || (s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"));
 
 function _relTime(iso) {
   if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d)) return iso;
+  const d = window.parseUtc(iso);
+  if (!d || isNaN(d)) return iso;
   const sec = Math.floor((Date.now() - d) / 1000);
   if (sec < 60) return "just now";
   if (sec < 3600) return Math.floor(sec / 60) + "m ago";
@@ -27,40 +25,313 @@ function _relTime(iso) {
 
 function _fmtDate(iso) {
   if (!iso) return "";
-  const d = new Date(iso);
-  if (isNaN(d)) return iso;
+  const d = window.parseUtc(iso);
+  if (!d || isNaN(d)) return iso;
   return d.toISOString().slice(0, 10);
 }
 
-function _sevBadge(sev) {
+function _sevBadge(sev, score) {
   const span = document.createElement("span");
   const s = (sev || "UNKNOWN").toUpperCase();
   span.className = "badge severity-" + s;
-  span.textContent = s.charAt(0) + s.slice(1).toLowerCase();
+  const name = s.charAt(0) + s.slice(1).toLowerCase();
+  span.textContent = score != null ? name + " " + score : name;
   return span;
 }
+
+function _showSkeletonTable(tbody, rows = 10) {
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < rows; i++) {
+    const tr = document.createElement("tr");
+    tr.innerHTML =
+      '<td><span class="skeleton sk-line" style="width:125px;height:14px;display:inline-block"></span></td>' +
+      '<td><span class="skeleton sk-line" style="width:65px;height:14px;display:inline-block"></span></td>' +
+      '<td data-col="access"><span class="skeleton sk-line" style="width:72px;height:14px;display:inline-block"></span></td>' +
+      '<td data-col="cve"><span class="skeleton sk-line" style="width:95px;height:14px;display:inline-block"></span></td>' +
+      '<td><div class="skeleton sk-line mb-1" style="width:88%"></div><div class="skeleton sk-line" style="width:' + (52 + (i % 4) * 10) + '%"></div></td>' +
+      '<td data-col="packages"><span class="skeleton sk-line" style="width:140px;height:14px;display:inline-block"></span></td>' +
+      '<td data-col="published"><span class="skeleton sk-line" style="width:60px;height:14px;display:inline-block"></span></td>';
+    frag.appendChild(tr);
+  }
+  tbody.replaceChildren(frag);
+}
+
+function _defaultSinceDate() {
+  const d = new Date();
+  d.setDate(d.getDate() - (window._ghWindowDays || 30));
+  const iso = d.toISOString().slice(0, 10);
+  return iso < "2026-05-07" ? "2026-05-07" : iso;
+}
+
+function _hasNonDefaultFilters() {
+  const q = document.getElementById("filter-q").value.trim();
+  const sev = document.getElementById("filter-severity").value;
+  const eco = document.getElementById("filter-ecosystem").value;
+  const changed = document.getElementById("filter-changed").checked;
+  const newOnly = document.getElementById("filter-new").checked;
+  const allTime = document.getElementById("all-time-toggle").checked;
+  const excUnknown = document.getElementById("filter-exclude-unknown").checked;
+  const since = document.getElementById("gh-since").value;
+  return Boolean(
+    q || sev || eco || changed || newOnly || allTime || _wlActive || excUnknown ||
+    (since && since !== _defaultSinceDate())
+  );
+}
+
+function updateClearBtn() {
+  const btn = document.getElementById("clear-filters-btn");
+  if (btn) btn.classList.toggle("d-none", !_hasNonDefaultFilters());
+}
+
+function updateSinceInput() {
+  const sinceInput = document.getElementById("gh-since");
+  const isAllTime = document.getElementById("all-time-toggle").checked;
+  sinceInput.disabled = isAllTime;
+  sinceInput.style.opacity = isAllTime ? "0.4" : "";
+}
+
+function savePrefs() {
+  localStorage.setItem(PREF_KEY(), JSON.stringify({
+    all_time: document.getElementById("all-time-toggle").checked,
+    wl_active: _wlActive,
+    severity: document.getElementById("filter-severity").value,
+    ecosystem: document.getElementById("filter-ecosystem").value,
+    changed: document.getElementById("filter-changed").checked,
+    new_only: document.getElementById("filter-new").checked,
+    exclude_unknown: document.getElementById("filter-exclude-unknown").checked,
+  }));
+  updateClearBtn();
+}
+
+function restorePrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PREF_KEY()) || "{}");
+    if (p.all_time !== undefined) document.getElementById("all-time-toggle").checked = !!p.all_time;
+    document.getElementById("gh-since").value = _defaultSinceDate();
+    if (p.wl_active !== undefined) _wlActive = !!p.wl_active;
+    if (p.severity) document.getElementById("filter-severity").value = p.severity;
+    if (p.ecosystem) document.getElementById("filter-ecosystem").value = p.ecosystem;
+    if (p.changed !== undefined) document.getElementById("filter-changed").checked = !!p.changed;
+    if (p.new_only !== undefined) document.getElementById("filter-new").checked = !!p.new_only;
+    if (p.exclude_unknown !== undefined) document.getElementById("filter-exclude-unknown").checked = !!p.exclude_unknown;
+  } catch (_) {}
+  updateSinceInput();
+  updateClearBtn();
+}
+
+function clearFilters() {
+  document.getElementById("filter-q").value = "";
+  document.getElementById("filter-severity").value = "";
+  document.getElementById("filter-ecosystem").value = "";
+  document.getElementById("filter-changed").checked = false;
+  document.getElementById("filter-new").checked = false;
+  document.getElementById("all-time-toggle").checked = false;
+  document.getElementById("filter-exclude-unknown").checked = false;
+  document.getElementById("gh-since").value = _defaultSinceDate();
+  if (_wlActive) {
+    _wlActive = false;
+    renderWatchlistTags();
+  }
+  updateSinceInput();
+  localStorage.removeItem(PREF_KEY());
+  updateClearBtn();
+  reload();
+}
+
+function _getGhFilterParams() {
+  const p = new URLSearchParams();
+  const q = document.getElementById("filter-q").value.trim();
+  const severity = document.getElementById("filter-severity").value;
+  const ecosystem = document.getElementById("filter-ecosystem").value;
+  const changed = document.getElementById("filter-changed").checked;
+  const newOnly = document.getElementById("filter-new").checked;
+  const allTime = document.getElementById("all-time-toggle").checked;
+  const since = document.getElementById("gh-since").value;
+  const excUnknown = document.getElementById("filter-exclude-unknown").checked;
+
+  if (q) p.set("q", q);
+  if (severity) p.set("severity", severity);
+  if (ecosystem) p.set("ecosystem", ecosystem);
+  if (changed) p.set("changed_only", "true");
+  if (newOnly) p.set("new_only", "true");
+  if (allTime) p.set("all_time", "true");
+  else if (since) p.set("since", since);
+  if (excUnknown) p.set("exclude_unknown", "true");
+  if (_wlActive && _watchlist.length) p.set("watchlist", "true");
+  return p;
+}
+
+// ── Watchlist — shared with CVE Intel (/news) ─────────────────────────────
+
+function _saveWlCache() {
+  window.watchlistCacheSet(_watchlist);
+}
+
+function _loadWlCache() {
+  _watchlist = window.watchlistCacheGet() || [];
+}
+
+function renderWatchlistTags() {
+  const container = document.getElementById("wl-tags");
+  container.replaceChildren();
+
+  _watchlist.forEach(entry => {
+    const pill = document.createElement("span");
+    pill.className = "badge bg-primary wl-tag d-inline-flex align-items-center gap-1 py-1 px-2";
+    pill.style.cssText = "font-size:0.8rem;margin:0 4px 4px 0;cursor:pointer";
+    pill.dataset.id = entry.id || "";
+
+    const count = entry.last_fetched_at ? (entry.fetched_count || 0) : null;
+    const fetchedInfo = entry.last_fetched_at ? count + " new last scan" : "pending scan";
+    pill.title = escHtml(entry.keyword) + " · " + fetchedInfo + "\nClick to filter";
+
+    const countBadge = count !== null && count > 0
+      ? '<span style="background:rgba(255,255,255,0.25);border-radius:8px;font-size:0.7em;padding:1px 5px;margin-left:2px">' + count + "</span>"
+      : "";
+    pill.innerHTML =
+      escHtml(entry.keyword) +
+      countBadge +
+      '<button type="button" class="wl-remove-btn ms-1" style="background:none;border:none;color:rgba(255,255,255,0.6);font-size:0.8em;line-height:1;padding:0 2px;cursor:pointer" aria-label="Remove">✕</button>';
+
+    pill.querySelector(".wl-remove-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      removeKeyword(entry);
+    });
+    pill.addEventListener("click", () => {
+      const q = document.getElementById("filter-q");
+      if (q) {
+        q.value = entry.keyword;
+        if (_wlActive) {
+          _wlActive = false;
+          renderWatchlistTags();
+        }
+        reload();
+        q.focus();
+      }
+    });
+    container.appendChild(pill);
+  });
+
+  const filterBtn = document.getElementById("wl-filter-btn");
+  const active = _wlActive && _watchlist.length > 0;
+  filterBtn.className = active
+    ? "btn btn-sm btn-primary py-0 px-2"
+    : "btn btn-sm btn-outline-secondary py-0 px-2";
+  filterBtn.textContent = active ? "Watchlist active ✓" : "Filter by watchlist";
+
+  const hint = document.getElementById("wl-hint");
+  if (_watchlist.length > 0 && _wlActive) {
+    hint.textContent = "Feed and stats filtered to " + _watchlist.length + " watchlist keyword(s). Click the button to turn off.";
+  } else if (_watchlist.length > 0) {
+    hint.textContent = _watchlist.length + " keyword(s) saved. Click \"Filter by watchlist\" to apply, or click any keyword pill to search it.";
+  } else {
+    hint.textContent = "Add keywords — matched against advisory summary, CVE/GHSA ID, and affected package names. Shared with CVE Intel.";
+  }
+}
+
+async function fetchWatchlist() {
+  const prevLen = _watchlist.length;
+  const res = await window.api("/api/watchlist");
+  if (!res.ok) return;
+  const data = await res.json();
+  _watchlist = Array.isArray(data) ? data : (data.keywords || []);
+  if (!_watchlist.length && _wlActive) _wlActive = false;
+  _saveWlCache();
+  renderWatchlistTags();
+  if (_wlActive && prevLen === 0 && _watchlist.length > 0) {
+    reload();
+  } else if (_lastItems.length > 0) {
+    _renderTable(_lastItems);
+  }
+}
+
+async function addKeyword() {
+  const input = document.getElementById("wl-input");
+  const kw = input.value.trim();
+  if (!kw) return;
+  if (_watchlist.some(e => e.keyword === kw)) { input.value = ""; return; }
+
+  const optimistic = { id: null, keyword: kw };
+  _watchlist.push(optimistic);
+  _saveWlCache();
+  input.value = "";
+  renderWatchlistTags();
+  if (_wlActive) reload();
+  else if (_lastItems.length > 0) _renderTable(_lastItems);
+
+  const res = await window.api("/api/watchlist", {
+    method: "POST",
+    body: JSON.stringify({ keyword: kw }),
+  });
+  if (res.ok) {
+    const created = await res.json();
+    const idx = _watchlist.findIndex(e => e.keyword === kw && e.id === null);
+    if (idx !== -1) _watchlist[idx] = created;
+    _saveWlCache();
+    renderWatchlistTags();
+    if (_wlActive) reload();
+  } else {
+    _watchlist = _watchlist.filter(e => !(e.keyword === kw && e.id === null));
+    _saveWlCache();
+    renderWatchlistTags();
+    await window.apiErrorToast(res, "Failed to save keyword");
+  }
+}
+
+async function removeKeyword(entry) {
+  _watchlist = _watchlist.filter(e => e !== entry);
+  if (!_watchlist.length && _wlActive) _wlActive = false;
+  const qInput = document.getElementById("filter-q");
+  if (qInput && qInput.value.trim().toLowerCase() === (entry.keyword || "").toLowerCase()) {
+    qInput.value = "";
+  }
+  _saveWlCache();
+  renderWatchlistTags();
+
+  if (!entry.id) {
+    reload();
+    return;
+  }
+  const res = await window.api("/api/watchlist/" + encodeURIComponent(entry.id), { method: "DELETE" });
+  if (!res.ok && res.status !== 404) {
+    _watchlist.push(entry);
+    _saveWlCache();
+    renderWatchlistTags();
+    await window.apiErrorToast(res, "Failed to remove keyword");
+    return;
+  }
+  reload();
+}
+
+// ── Rendering ──────────────────────────────────────────────────────────────
 
 function _affectedTags(affected) {
   const wrap = document.createElement("div");
   wrap.style.cssText = "width:100%;overflow:hidden";
   const MAX_SHOW = 3;
   const items = affected || [];
+  if (!items.length) {
+    const empty = document.createElement("span");
+    empty.className = "text-muted text-xs";
+    empty.textContent = "—";
+    wrap.appendChild(empty);
+    return wrap;
+  }
 
   function _makeEntry(pkg, hidden) {
     const entry = document.createElement("div");
-    entry.style.cssText = "overflow:hidden" + (hidden ? ";display:none" : "");
+    entry.style.cssText = "overflow:hidden;margin-bottom:2px" + (hidden ? ";display:none" : "");
 
     const line1 = document.createElement("div");
     line1.style.cssText = "display:flex;align-items:center;gap:4px;overflow:hidden";
 
     const eco = document.createElement("span");
-    eco.className = "badge text-bg-secondary fw-semibold flex-shrink-0";
-    eco.style.cssText = "font-size:0.62rem;white-space:nowrap;padding:1px 3px;line-height:1.4";
+    eco.className = "eco-row-pill";
     eco.textContent = pkg.ecosystem || "?";
     line1.appendChild(eco);
 
     const name = document.createElement("span");
-    name.style.cssText = "font-size:0.72rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0";
+    name.style.cssText = "font-size:var(--text-xs);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0";
     name.textContent = pkg.package_name || "";
     name.title = pkg.package_name || "";
     line1.appendChild(name);
@@ -89,7 +360,7 @@ function _affectedTags(affected) {
     const more = document.createElement("button");
     more.type = "button";
     more.className = "btn btn-link btn-sm p-0 text-muted";
-    more.style.cssText = "font-size:0.7rem;display:block";
+    more.style.cssText = "font-size:var(--text-xs);display:block";
     more.textContent = "+" + extra + " more";
 
     let expanded = false;
@@ -113,53 +384,85 @@ function _renderTable(items) {
     window.renderEmptyState(tbody, {
       icon: "search",
       title: "No advisories match your filters",
-      sub: "Adjust severity, ecosystem, or the date window. New advisories appear after the next ghsa_fetch run.",
-      colspan: 6,
+      sub: "Try widening the date range, dropping the watchlist filter, or adjusting severity / ecosystem.",
+      cta: _hasNonDefaultFilters()
+        ? { label: "Clear filters", variant: "outline-secondary", onClick: clearFilters }
+        : undefined,
+      colspan: 7,
     });
     return;
   }
 
+  const wlTerms = _watchlist.length
+    ? _watchlist.map(e => e.keyword.toLowerCase())
+    : [];
+
   const _24hAgo = new Date(Date.now() - 24 * 3600 * 1000);
-  const _toUtc = s => s ? new Date(s.endsWith('Z') ? s : s + 'Z') : null;
+  const _7dAgo  = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+  const _toUtc = s => window.parseUtc(s);
+
+  const frag = document.createDocumentFragment();
 
   items.forEach(item => {
     const tr = document.createElement("tr");
 
-    // GHSA ID — appended with a NEW badge if the advisory was ingested in
-    // the last 24h (fetched_at is when ghsa_fetch first wrote this row).
+    // 1. GHSA ID + NEW / UPDATED Badges
     const tdId = document.createElement("td");
-    if (item.html_url) {
+    if (item.html_url && /^https?:\/\//i.test(item.html_url)) {
       const a = document.createElement("a");
       a.href = item.html_url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      a.className = "font-monospace text-xs";
+      a.className = "font-monospace text-xs fw-semibold";
       a.textContent = item.ghsa_id;
       tdId.appendChild(a);
     } else {
-      tdId.className = "font-monospace text-xs";
-      tdId.textContent = item.ghsa_id;
+      const span = document.createElement("span");
+      span.className = "font-monospace text-xs fw-semibold";
+      span.textContent = item.ghsa_id;
+      tdId.appendChild(span);
     }
     const isNew = item.fetched_at && _toUtc(item.fetched_at) > _24hAgo;
+    const isUpdated = !isNew && item.updated_at && _toUtc(item.updated_at) > _7dAgo;
     if (isNew) {
       const newBadge = document.createElement("span");
       newBadge.className = "badge badge-new ms-1";
       newBadge.textContent = "NEW";
       tdId.appendChild(newBadge);
+    } else if (isUpdated) {
+      const updBadge = document.createElement("span");
+      updBadge.className = "badge badge-changed ms-1";
+      updBadge.textContent = "UPDATED";
+      tdId.appendChild(updBadge);
     }
     tr.appendChild(tdId);
 
-    // Severity
+    // 2. Severity (with CVSS score, matching CVE Intel)
     const tdSev = document.createElement("td");
-    tdSev.appendChild(_sevBadge(item.severity));
+    tdSev.appendChild(_sevBadge(item.severity, item.cvss_score));
     tr.appendChild(tdSev);
 
-    // CVE
+    // 3. Access (Attacker × creds)
+    const tdAccess = document.createElement("td");
+    tdAccess.dataset.col = "access";
+    const accNode = typeof window.cvssAccessBadgeNode === "function"
+      ? window.cvssAccessBadgeNode(item.cvss_vector)
+      : null;
+    if (accNode) {
+      tdAccess.appendChild(accNode);
+    } else {
+      tdAccess.className = "text-muted text-xs";
+      tdAccess.textContent = "—";
+    }
+    tr.appendChild(tdAccess);
+
+    // 4. CVE
     const tdCve = document.createElement("td");
+    tdCve.dataset.col = "cve";
     if (item.cve_id) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "btn btn-link btn-sm p-0 font-monospace text-xs";
+      btn.className = "btn btn-link btn-sm p-0 font-monospace text-xs fw-semibold";
       btn.textContent = item.cve_id;
       btn.addEventListener("click", () => {
         if (typeof window.openCveDetail === "function") {
@@ -168,55 +471,88 @@ function _renderTable(items) {
       });
       tdCve.appendChild(btn);
     } else {
-      tdCve.className = "text-muted";
+      tdCve.className = "text-muted text-xs";
       tdCve.textContent = "—";
     }
     tr.appendChild(tdCve);
 
-    // Summary (bold) + optional description preview (muted, smaller).
-    // GHSA summary is short; description is the longer body shown by GitHub
-    // on the advisory page. Including a 1-2 line preview matches what the
-    // CVE Intel feed does for cve_cache.description.
+    // 5. Summary + description preview + watchlist pills
     const tdSum = document.createElement("td");
     const summary = item.summary || "";
     const description = item.description || "";
+    const openAdvisory = () => {
+      if (item.cve_id && typeof window.openCveDetail === "function") {
+        window.openCveDetail(item.cve_id);
+      } else if (item.html_url && /^https?:\/\//i.test(item.html_url)) {
+        window.open(item.html_url, "_blank", "noopener,noreferrer");
+      }
+    };
+
     const sumLine = document.createElement("div");
-    sumLine.style.cssText = "font-weight:500";
-    sumLine.textContent = summary.length > 110 ? summary.slice(0, 110) + "…" : summary;
+    sumLine.style.cssText = "font-weight:500;cursor:pointer";
+    sumLine.textContent = (summary.length > 110 ? summary.slice(0, 110) + "…" : summary) || "No summary provided.";
+    sumLine.addEventListener("click", openAdvisory);
     tdSum.appendChild(sumLine);
+
     if (description && description !== summary) {
       const descLine = document.createElement("div");
       descLine.style.cssText = "color:var(--text-muted);font-size:var(--text-xs);"
         + "line-height:1.3;margin-top:2px;display:-webkit-box;"
-        + "-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden";
+        + "-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer";
       descLine.textContent = description;
+      descLine.addEventListener("click", openAdvisory);
       tdSum.appendChild(descLine);
     }
-    // Full text in the title attribute for hover-to-read.
     if (description || summary) {
       tdSum.title = description && description !== summary ? description : summary;
     }
-    if (item.matched_keywords && item.matched_keywords.length > 0) {
+
+    const pkgText = (item.affected || []).map(a => a.package_name || "").join(" ").toLowerCase();
+    const clientHits = wlTerms.filter(k =>
+      (item.ghsa_id || "").toLowerCase().includes(k) ||
+      (item.cve_id || "").toLowerCase().includes(k) ||
+      summary.toLowerCase().includes(k) ||
+      description.toLowerCase().includes(k) ||
+      (item.html_url || "").toLowerCase().includes(k) ||
+      (pkgText && pkgText.includes(k))
+    );
+    const activeWlSet = new Set(wlTerms);
+    const serverHits = (Array.isArray(item.matched_keywords) ? item.matched_keywords : [])
+      .filter(k => !_watchlist.length || activeWlSet.has(String(k).toLowerCase()));
+    const seenKw = new Set();
+    const wlHits = [];
+    [...serverHits, ...clientHits].forEach(k => {
+      const low = String(k).toLowerCase();
+      if (!seenKw.has(low)) {
+        seenKw.add(low);
+        wlHits.push(k);
+      }
+    });
+
+    if (wlHits.length > 0) {
       const tagRow = document.createElement("div");
-      tagRow.style.cssText = "margin-top:3px;display:flex;flex-wrap:wrap;gap:3px";
-      item.matched_keywords.forEach(kw => {
+      tagRow.className = "feed-tag-row";
+      wlHits.forEach(kw => {
         const tag = document.createElement("span");
-        tag.style.cssText = "font-size:0.62rem;background:var(--accent);color:var(--accent-fg);padding:1px 6px;border-radius:3px;white-space:nowrap";
-        tag.textContent = kw;
+        tag.className = "wl-row-pill";
+        tag.title = "Matches watchlist keyword: " + kw;
+        tag.textContent = "★ " + kw;
         tagRow.appendChild(tag);
       });
       tdSum.appendChild(tagRow);
     }
     tr.appendChild(tdSum);
 
-    // Affected packages
+    // 6. Affected packages
     const tdAff = document.createElement("td");
+    tdAff.dataset.col = "packages";
     tdAff.style.cssText = "overflow:hidden;max-width:0";
     tdAff.appendChild(_affectedTags(item.affected));
     tr.appendChild(tdAff);
 
-    // Published
+    // 7. Published
     const tdPub = document.createElement("td");
+    tdPub.dataset.col = "published";
     tdPub.className = "text-xs text-muted";
     tdPub.textContent = _relTime(item.published_at);
     if (item.published_at) {
@@ -224,33 +560,19 @@ function _renderTable(items) {
     }
     tr.appendChild(tdPub);
 
-    tbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+
+  tbody.appendChild(frag);
 }
 
-function _renderPagination(page, pages) {
-  // Adapt to the shared helper's { page, total, page_size } shape.
-  window.renderPagination("gh-pagination", { page, total: pages, page_size: 1 }, {
-    tag: "button",
-    prevNext: false,
-    onPage: (p) => { _state.page = p; load(); },
-  });
-}
-
-let _statsSeq = 0;
 async function fetchStats() {
   const seq = ++_statsSeq;
   const statIds = ["gh-stat-total", "gh-stat-critical", "gh-stat-high", "gh-stat-medium", "gh-stat-low"];
   const statEls = statIds.map(id => document.getElementById(id));
   statEls.forEach(el => { if (el) el.style.opacity = "0.4"; });
 
-  const params = new URLSearchParams();
-  if (_state.severity) params.set("severity", _state.severity);
-  if (_state.ecosystem) params.set("ecosystem", _state.ecosystem);
-  if (_state.q) params.set("q", _state.q);
-  if (_state.since) params.set("since", _state.since);
-  if (_state.watchlistFilter) params.set("watchlist", "true");
-
+  const params = _getGhFilterParams();
   try {
     const resp = await window.api("/api/github/stats?" + params.toString());
     statEls.forEach(el => { if (el) el.style.opacity = ""; });
@@ -269,24 +591,13 @@ async function fetchStats() {
 async function load() {
   const seq = ++_feedSeq;
   const tbody = document.getElementById("gh-tbody");
-  tbody.replaceChildren();
-  const loadTr = document.createElement("tr");
-  const loadTd = document.createElement("td");
-  loadTd.colSpan = 6;
-  loadTd.className = "text-center text-muted py-4";
-  loadTd.textContent = "Loading…";
-  loadTr.appendChild(loadTd);
-  tbody.appendChild(loadTr);
+  const summary = document.getElementById("gh-summary");
+  const filterCount = document.getElementById("gh-filter-count");
+  _showSkeletonTable(tbody, 10);
 
-  const params = new URLSearchParams({
-    page: _state.page,
-    page_size: _state.pageSize,
-  });
-  if (_state.severity) params.set("severity", _state.severity);
-  if (_state.ecosystem) params.set("ecosystem", _state.ecosystem);
-  if (_state.q) params.set("q", _state.q);
-  if (_state.since) params.set("since", _state.since);
-  if (_state.watchlistFilter) params.set("watchlist", "true");
+  const params = _getGhFilterParams();
+  params.set("page", String(_state.page));
+  params.set("page_size", String(_state.pageSize));
 
   try {
     const resp = await window.api("/api/github?" + params.toString());
@@ -295,206 +606,143 @@ async function load() {
     const data = await resp.json();
     if (seq !== _feedSeq) return;
 
-    _renderTable(data.items || []);
-    _renderPagination(data.page, data.pages);
+    _lastItems = data.items || [];
+    _renderTable(_lastItems);
 
-    const summary = document.getElementById("gh-summary");
+    window.renderPagination("gh-pagination", {
+      page: data.page || 1,
+      total: data.total || 0,
+      page_size: data.page_size || _state.pageSize,
+    }, {
+      scrollTop: true,
+      hideIfSingle: false,
+      onPage: (p) => { _state.page = p; load(); },
+    });
+
     const total = data.total || 0;
     if (total === 0) {
-      summary.textContent = "0 advisories";
+      if (summary) summary.textContent = "0 advisories";
+      if (filterCount) filterCount.textContent = "0 advisories";
     } else {
       const start = (data.page - 1) * _state.pageSize + 1;
-      const end = start + (data.items || []).length - 1;
+      const end = start + _lastItems.length - 1;
       const word = total === 1 ? "advisory" : "advisories";
-      summary.textContent = start + "–" + end + " of " + total.toLocaleString() + " " + word + " · page " + data.page;
+      if (summary) summary.textContent = start + "–" + end + " of " + total.toLocaleString() + " " + word + " · page " + data.page;
+      if (filterCount) filterCount.textContent = total.toLocaleString() + " " + word;
     }
-  } catch (e) {
+  } catch (_) {
     if (seq !== _feedSeq) return;
-    const tbody2 = document.getElementById("gh-tbody");
-    tbody2.replaceChildren();
+    tbody.replaceChildren();
     const tr = document.createElement("tr");
     const td = document.createElement("td");
-    td.colSpan = 6;
+    td.colSpan = 7;
     td.className = "text-center text-danger py-4";
     td.textContent = "Failed to load advisories.";
     tr.appendChild(td);
-    tbody2.appendChild(tr);
+    tbody.appendChild(tr);
   }
 }
 
-// ── Watchlist ──────────────────────────────────────────────────────────────
-
-const _wlCacheGet = window.watchlistCacheGet;
-const _wlCacheSet = window.watchlistCacheSet;
-
-function _renderWatchlistPills(keywords) {
-  const container = document.getElementById("wl-tags");
-  container.replaceChildren();
-  const hint = document.getElementById("wl-hint");
-
-  if (!keywords || keywords.length === 0) {
-    hint.textContent = "Add keywords — matched against advisory summary and affected package names. Shared with CVE Intel.";
-    return;
-  }
-
-  hint.textContent = "Shared with CVE Intel. Click × to remove a keyword.";
-  keywords.forEach(entry => {
-    const pill = document.createElement("span");
-    pill.className = "badge bg-primary wl-tag d-inline-flex align-items-center gap-1 py-1 px-2";
-    pill.style.cssText = "font-size:0.8rem;margin:0 4px 4px 0;cursor:default";
-    pill.dataset.id = entry.id || "";
-
-    const kwText = document.createTextNode(entry.keyword);
-    pill.appendChild(kwText);
-
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.className = "wl-remove-btn ms-1";
-    removeBtn.setAttribute("aria-label", "Remove");
-    removeBtn.style.cssText = "background:none;border:none;font-size:0.8em;line-height:1;padding:0 2px;cursor:pointer";
-    removeBtn.textContent = "✕";
-    removeBtn.addEventListener("click", () => _wlRemove(entry.id));
-    pill.appendChild(removeBtn);
-
-    container.appendChild(pill);
-  });
+function reload() {
+  _state.page = 1;
+  savePrefs();
+  fetchStats();
+  load();
 }
-
-async function _wlLoad(forceNetwork) {
-  const cached = _wlCacheGet();
-  if (cached && Array.isArray(cached) && !forceNetwork) {
-    _state.watchlistKeywords = cached;
-    _renderWatchlistPills(cached);
-    return;
-  }
-  try {
-    const resp = await window.api("/api/watchlist");
-    if (!resp.ok) return;
-    const data = await resp.json();
-    const kws = Array.isArray(data) ? data : (data.keywords || []);
-    _wlCacheSet(kws);
-    _state.watchlistKeywords = kws;
-    _renderWatchlistPills(kws);
-  } catch {}
-}
-
-async function _wlAdd(keyword) {
-  if (!keyword.trim()) return;
-  try {
-    const resp = await window.api("/api/watchlist", {
-      method: "POST",
-      body: JSON.stringify({keyword: keyword.trim()}),
-    });
-    if (!resp.ok) return;
-    await _wlLoad(true);
-    if (_state.watchlistFilter) { _state.page = 1; load(); }
-  } catch {}
-}
-
-async function _wlRemove(id) {
-  try {
-    const resp = await window.api("/api/watchlist/" + encodeURIComponent(id), {method: "DELETE"});
-    if (!resp.ok) return;
-    await _wlLoad(true);
-    if (_state.watchlistFilter) { _state.page = 1; load(); }
-  } catch {}
-}
-
-// ── Watchlist card collapse ────────────────────────────────────────────────
-
-const WL_COLLAPSE_KEY = () => "u" + (window._uid || "0") + "_wl_collapsed_github";
 
 function _applyWlCollapse(collapsed) {
   const body    = document.getElementById("wl-card-body");
   const chevron = document.getElementById("wl-chevron");
   if (!body || !chevron) return;
-  body.style.display        = collapsed ? "none" : "";
-  chevron.style.transform   = collapsed ? "rotate(-90deg)" : "";
+  body.style.display      = collapsed ? "none" : "";
+  chevron.style.transform = collapsed ? "rotate(-90deg)" : "";
 }
 
 // ── Init ───────────────────────────────────────────────────────────────────
 
 document.addEventListener("DOMContentLoaded", () => {
-  const sinceInput    = document.getElementById("gh-since");
-  const refreshBtn    = document.getElementById("gh-refresh-btn");
-  const filterQ       = document.getElementById("filter-q");
-  const filterSev     = document.getElementById("filter-severity");
-  const filterEco     = document.getElementById("filter-ecosystem");
-  const wlAddBtn      = document.getElementById("wl-add-btn");
-  const wlInput       = document.getElementById("wl-input");
-  const wlFilterBtn   = document.getElementById("wl-filter-btn");
-  const wlCardHeader  = document.getElementById("wl-card-header");
-
-  // Restore watchlist card collapse state
   const _wlCollapsed = localStorage.getItem(WL_COLLAPSE_KEY()) === "1";
   _applyWlCollapse(_wlCollapsed);
 
-  wlCardHeader.addEventListener("click", (e) => {
+  document.getElementById("wl-card-header").addEventListener("click", (e) => {
     if (e.target.closest("#wl-filter-btn")) return;
     const next = localStorage.getItem(WL_COLLAPSE_KEY()) !== "1";
     localStorage.setItem(WL_COLLAPSE_KEY(), next ? "1" : "0");
     _applyWlCollapse(next);
   });
 
-  // Default since: 30 days ago
-  const d = new Date();
-  d.setDate(d.getDate() - 30);
-  sinceInput.value = d.toISOString().slice(0, 10);
-  _state.since = sinceInput.value;
+  // Column visibility toggle
+  (function () {
+    const STORE_KEY = "gh_col_vis";
+    const table = document.getElementById("gh-table");
+    const menu = document.getElementById("gh-col-menu");
+    if (!table || !menu) return;
+    function applyVisibility(col, visible) {
+      table.classList.toggle("hide-col-" + col, !visible);
+    }
+    function saveVis() {
+      const state = {};
+      menu.querySelectorAll("input[data-col]").forEach(cb => { state[cb.dataset.col] = cb.checked; });
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    }
+    try {
+      const state = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+      menu.querySelectorAll("input[data-col]").forEach(cb => {
+        if (cb.dataset.col in state) cb.checked = state[cb.dataset.col];
+        applyVisibility(cb.dataset.col, cb.checked);
+      });
+    } catch (_) {}
+    menu.querySelectorAll("input[data-col]").forEach(cb => {
+      cb.addEventListener("change", () => { applyVisibility(cb.dataset.col, cb.checked); saveVis(); });
+    });
+  })();
 
-  sinceInput.addEventListener("change", () => {
-    _state.since = sinceInput.value;
-    _state.page = 1;
-    load(); fetchStats();
+  _loadWlCache();
+  restorePrefs();
+  renderWatchlistTags();
+  reload();
+  fetchWatchlist();
+
+  document.getElementById("wl-add-btn").addEventListener("click", addKeyword);
+  document.getElementById("wl-input").addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); addKeyword(); }
   });
 
-  refreshBtn.addEventListener("click", () => {
-    _state.page = 1;
-    load(); fetchStats();
+  document.getElementById("wl-filter-btn").addEventListener("click", () => {
+    if (!_watchlist.length && !_wlActive) return;
+    _wlActive = !_wlActive;
+    renderWatchlistTags();
+    reload();
   });
+
+  const clearBtn = document.getElementById("clear-filters-btn");
+  if (clearBtn) clearBtn.addEventListener("click", clearFilters);
+
+  document.getElementById("all-time-toggle").addEventListener("change", () => {
+    updateSinceInput();
+    reload();
+  });
+  document.getElementById("gh-since").addEventListener("change", reload);
+  document.getElementById("gh-refresh-btn").addEventListener("click", reload);
+  document.getElementById("export-btn").addEventListener("click", () => {
+    const fp = _getGhFilterParams();
+    window.location.href = "/api/export/github?" + fp.toString();
+  });
+
+  document.getElementById("filter-severity").addEventListener("change", reload);
+  document.getElementById("filter-ecosystem").addEventListener("change", reload);
+  document.getElementById("filter-changed").addEventListener("change", reload);
+  document.getElementById("filter-new").addEventListener("change", reload);
+  document.getElementById("filter-exclude-unknown").addEventListener("change", reload);
 
   let _qTimer;
-  filterQ.addEventListener("input", () => {
+  document.getElementById("filter-q").addEventListener("input", () => {
     clearTimeout(_qTimer);
-    _qTimer = setTimeout(() => {
-      _state.q = filterQ.value.trim();
-      _state.page = 1;
-      load(); fetchStats();
-    }, 350);
+    _qTimer = setTimeout(reload, 300);
   });
 
-  filterSev.addEventListener("change", () => {
-    _state.severity = filterSev.value;
-    _state.page = 1;
-    load(); fetchStats();
-  });
-
-  filterEco.addEventListener("change", () => {
-    _state.ecosystem = filterEco.value;
-    _state.page = 1;
-    load(); fetchStats();
-  });
-
-  wlAddBtn.addEventListener("click", () => {
-    const kw = wlInput.value.trim();
-    if (kw) { wlInput.value = ""; _wlAdd(kw); }
-  });
-
-  wlInput.addEventListener("keydown", e => {
-    if (e.key === "Enter") {
-      const kw = wlInput.value.trim();
-      if (kw) { wlInput.value = ""; _wlAdd(kw); }
-    }
-  });
-
-  wlFilterBtn.addEventListener("click", () => {
-    _state.watchlistFilter = !_state.watchlistFilter;
-    wlFilterBtn.classList.toggle("btn-secondary", _state.watchlistFilter);
-    wlFilterBtn.classList.toggle("btn-outline-secondary", !_state.watchlistFilter);
-    _state.page = 1;
-    load(); fetchStats();
-  });
-
-  _wlLoad(false);
-  load(); fetchStats();
+  window._onScanComplete = function () {
+    fetchWatchlist();
+    reload();
+  };
 });

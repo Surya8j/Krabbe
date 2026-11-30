@@ -40,26 +40,52 @@ def retention_cleanup(db: Session, run_id: int) -> dict:
         )
         deleted_runs = r.rowcount or 0
 
-    # Delete CVEs with no asset matches older than N days
+    _watchlist_cve_guard = r"""
+        AND NOT EXISTS (
+            SELECT 1 FROM user_watchlist_keywords uwk
+            WHERE cve_cache.cve_id ILIKE '%' || replace(replace(replace(uwk.keyword, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+               OR cve_cache.description ILIKE '%' || replace(replace(replace(uwk.keyword, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+               OR EXISTS (
+                   SELECT 1 FROM cve_affected_products cap
+                   WHERE cap.cve_id = cve_cache.cve_id
+                     AND (
+                         cap.vendor ILIKE '%' || replace(replace(replace(uwk.keyword, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+                         OR cap.product ILIKE '%' || replace(replace(replace(uwk.keyword, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+                     )
+               )
+        )
+    """
+
+    # Delete non-KEV CVEs with no asset or watchlist matches whose last modification is older than N days
     if unmatched_days > 0:
         cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=unmatched_days)
         r = db.execute(
             text(
                 "DELETE FROM cve_cache "
                 "WHERE last_modified_date < :c "
+                "AND is_kev = false "
                 "AND NOT EXISTS ("
                 "  SELECT 1 FROM asset_cve_matches WHERE asset_cve_matches.cve_id = cve_cache.cve_id"
-                ")"
+                ") "
+                + _watchlist_cve_guard
             ),
             {"c": cutoff},
         )
         deleted_unmatched = r.rowcount or 0
 
-    # Delete any CVE older than N days regardless of asset matches
+    # Delete non-KEV unreferenced CVEs published more than N days ago
     if old_cve_days > 0:
         cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=old_cve_days)
         r = db.execute(
-            text("DELETE FROM cve_cache WHERE last_modified_date < :c"),
+            text(
+                "DELETE FROM cve_cache "
+                "WHERE published_date < :c "
+                "AND is_kev = false "
+                "AND NOT EXISTS ("
+                "  SELECT 1 FROM asset_cve_matches WHERE asset_cve_matches.cve_id = cve_cache.cve_id"
+                ") "
+                + _watchlist_cve_guard
+            ),
             {"c": cutoff},
         )
         deleted_old = r.rowcount or 0
@@ -89,6 +115,7 @@ def retention_cleanup(db: Session, run_id: int) -> dict:
                         FROM ghsa_cache gc
                         JOIN user_watchlist_keywords uwk ON (
                             gc.summary ILIKE '%' || replace(replace(replace(uwk.keyword, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
+                            OR gc.description ILIKE '%' || replace(replace(replace(uwk.keyword, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\'
                             OR EXISTS (
                                 SELECT 1 FROM ghsa_affected ga
                                 WHERE ga.ghsa_id = gc.ghsa_id

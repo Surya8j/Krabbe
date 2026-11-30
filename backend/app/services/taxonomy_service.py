@@ -43,22 +43,9 @@ class TaxonomyService(CachedSingleton):
             if own:
                 db.close()
 
-    def list_active(self, taxonomy: str) -> list[dict[str, Any]]:
-        self._ensure_fresh()
-        return [v for v in self._cache.get(taxonomy, []) if v["is_active"]]
-
     def list_all(self, taxonomy: str) -> list[dict[str, Any]]:
         self._ensure_fresh()
         return list(self._cache.get(taxonomy, []))
-
-    def label_for(self, taxonomy: str, code: str) -> str | None:
-        for v in self.list_all(taxonomy):
-            if v["code"] == code:
-                return v["label"]
-        return None
-
-    def is_valid_code(self, taxonomy: str, code: str) -> bool:
-        return any(v["code"] == code and v["is_active"] for v in self.list_all(taxonomy))
 
     def upsert(
         self,

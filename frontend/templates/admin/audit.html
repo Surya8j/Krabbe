@@ -2,24 +2,44 @@
 {% block title %}Audit Log &middot; Admin{% endblock %}
 {% block content %}
 
-<div class="page-header"><div class="page-header-title">Audit Log</div></div>
+<div class="page-header">
+  <div>
+    <div class="page-header-title">Audit Log</div>
+    <div class="page-header-sub">Immutable trail of authentication, asset, vulnerability, and administrative actions.</div>
+  </div>
+</div>
 
-<div class="card mb-3"><div class="card-body">
-  <div class="row g-2">
-    <div class="col-md-3"><input class="form-control" id="f-actor" placeholder="Actor username"></div>
-    <div class="col-md-3"><input class="form-control" id="f-action" placeholder="Action prefix"></div>
-    <div class="col-md-3"><input class="form-control" id="f-resource" placeholder="Resource type"></div>
+<div class="card mb-3 filter-bar-card"><div class="card-body py-2">
+  <div class="row g-2 align-items-end">
+    <div class="col-md-3">
+      <label class="form-label mb-1">Actor</label>
+      <input class="form-control form-control-sm" id="f-actor" placeholder="Actor username…">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label mb-1">Action</label>
+      <input class="form-control form-control-sm" id="f-action" placeholder="Action prefix (e.g. user., asset.)…">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label mb-1">Resource</label>
+      <input class="form-control form-control-sm" id="f-resource" placeholder="Resource type…">
+    </div>
   </div>
 </div></div>
 
-<div class="card"><div class="card-body p-0">
-  <table class="table table-sm mb-0" id="audit-table">
-    <thead class="table-light"><tr>
-      <th>When</th><th>Actor</th><th>Action</th><th>Resource</th><th>IP</th><th>Details</th>
-    </tr></thead>
-    <tbody></tbody>
-  </table>
-</div></div>
+<div class="card">
+  <div class="card-body p-0 overflow-x-auto">
+    <table class="table table-sm table-hover mb-0" id="audit-table">
+      <thead class="table-light"><tr>
+        <th>When</th><th>Actor</th><th>Action</th><th>Resource</th><th>IP</th><th>Details</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="card-footer d-flex justify-content-between align-items-center">
+    <span class="text-xs text-muted" id="audit-summary"></span>
+    <nav><ul class="pagination pagination-sm mb-0" id="audit-pagination"></ul></nav>
+  </div>
+</div>
 
 {% endblock %}
 {% block page_modals %}
@@ -41,8 +61,10 @@
 {% endblock %}
 {% block scripts %}
 <script>
+let _state = { page: 1, page_size: 100 };
+
 async function load() {
-  const p = new URLSearchParams({ page: 1, page_size: 100 });
+  const p = new URLSearchParams({ page: _state.page, page_size: _state.page_size });
   const a = document.getElementById("f-actor").value; if (a) p.set("actor", a);
   const ac = document.getElementById("f-action").value; if (ac) p.set("action", ac);
   const r = document.getElementById("f-resource").value; if (r) p.set("resource_type", r);
@@ -51,11 +73,12 @@ async function load() {
   const data = await res.json();
   const tbody = document.querySelector("#audit-table tbody");
   tbody.replaceChildren();
+  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   data.items.forEach(row => {
     const tr = document.createElement("tr");
 
     const tdWhen = document.createElement("td"); tdWhen.className = "small";
-    tdWhen.textContent = new Date(row.created_at).toLocaleString();
+    tdWhen.textContent = row.created_at ? _toUtc(row.created_at).toLocaleString() : "—";
     tr.appendChild(tdWhen);
 
     const tdActor = document.createElement("td");
@@ -95,6 +118,31 @@ async function load() {
 
     tbody.appendChild(tr);
   });
+
+  const total = data.total || 0;
+  const summary = document.getElementById("audit-summary");
+  if (summary) {
+    if (total === 0) {
+      summary.textContent = "0 entries";
+    } else {
+      const start = (_state.page - 1) * _state.page_size + 1;
+      const end = start + data.items.length - 1;
+      summary.textContent = start + "–" + end + " of " + total.toLocaleString() + " entries";
+    }
+  }
+  const pag = document.getElementById("audit-pagination");
+  if (pag && window.renderPagination) {
+    window.renderPagination(pag, {
+      page: _state.page,
+      total: total,
+      page_size: _state.page_size,
+    }, {
+      onPage: (newPage) => {
+        _state.page = newPage;
+        load();
+      },
+    });
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -102,7 +150,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let t;
   ["f-actor","f-action","f-resource"].forEach(id => {
     document.getElementById(id).addEventListener("input", () => {
-      clearTimeout(t); t = setTimeout(load, 300);
+      clearTimeout(t); t = setTimeout(() => { _state.page = 1; load(); }, 300);
     });
   });
   document.getElementById("audit-detail-copy-btn").addEventListener("click", () => {

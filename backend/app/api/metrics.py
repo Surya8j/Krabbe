@@ -54,9 +54,14 @@ def metrics(
         db.query(func.count(CVECache.cve_id)).filter(CVECache.is_rejected.is_(False)).scalar() or 0,
     ))
 
-    # Matches by status
+    # Matches by status (active assets and current version only)
     status_counts = dict(
         db.query(AssetCVEMatch.status, func.count(AssetCVEMatch.id))
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+        .filter(
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+        )
         .group_by(AssetCVEMatch.status).all()
     )
     out.append("# HELP cve_hunter_matches_total CVE-asset matches by status\n# TYPE cve_hunter_matches_total gauge")
@@ -69,7 +74,13 @@ def metrics(
         "cve_hunter_kev_open_total", "Open/WIP matches for KEV vulnerabilities",
         db.query(func.count(AssetCVEMatch.id))
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
-        .filter(AssetCVEMatch.status.in_(("open", "wip")), CVECache.is_kev.is_(True))
+        .join(Asset, Asset.id == AssetCVEMatch.asset_id)
+        .filter(
+            AssetCVEMatch.status.in_(("open", "wip")),
+            AssetCVEMatch.asset_version_history_id.is_(None),
+            Asset.status == "active",
+            CVECache.is_kev.is_(True),
+        )
         .scalar() or 0,
     ))
 

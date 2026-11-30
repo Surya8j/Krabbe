@@ -14,7 +14,7 @@
   <link href="/static/css/oat.min.css" rel="stylesheet">
   <link href="/static/css/compat.css?v={{ sv }}" rel="stylesheet">
   <link href="/static/css/style.css?v={{ sv }}" rel="stylesheet">
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="icon" id="app-favicon" href="{{ app_logo }}">
 </head>
 <body class="{% if user %}has-sidebar{% else %}no-auth{% endif %}">
 
@@ -22,7 +22,7 @@
 <!-- ── Sidebar ─────────────────────────────────────────────────────────── -->
 <div id="sidebar">
   <div class="sidebar-header">
-    <img src="/static/favicon.svg" alt="" class="sidebar-logo">
+    <img src="{{ app_logo }}" alt="" class="sidebar-logo" id="sidebar-logo-img">
     <span class="sidebar-brand">{{ app_name }}</span>
   </div>
 
@@ -305,7 +305,7 @@
 </div>
 {% endif %}
 
-<script>window._uid = {% if user %}{{ user.id|tojson }}{% else %}0{% endif %}; window._role = {% if user %}{{ user.role|tojson }}{% else %}""{% endif %}; window._username = {% if user %}{{ user.username|tojson }}{% else %}""{% endif %}; window._newMatchWindowHours = {{ new_match_window_hours|default(168)|tojson }};</script>
+<script>window._uid = {% if user %}{{ user.id|tojson }}{% else %}0{% endif %}; window._role = {% if user %}{{ user.role|tojson }}{% else %}""{% endif %}; window._username = {% if user %}{{ user.username|tojson }}{% else %}""{% endif %};</script>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" defer></script>
 <script src="/static/js/oat.min.js" defer></script>
 <script src="/static/js/app.js?v={{ sv }}" defer></script>

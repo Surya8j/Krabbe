@@ -8,6 +8,7 @@
     <button class="btn btn-sm btn-outline-secondary" id="edit-btn">Edit</button>
     <button class="btn btn-sm btn-outline-secondary" id="rescan-btn">Re-check</button>
     <button class="btn btn-sm btn-outline-danger" id="decommission-btn">Decommission</button>
+    <button class="btn btn-sm btn-outline-success d-none" id="reactivate-btn">Reactivate</button>
     <a href="/assets" class="btn btn-sm btn-outline-secondary">Back</a>
   </div>
 </div>
@@ -103,7 +104,7 @@
       <thead class="table-light">
         <tr>
           <th>CVE</th><th>Severity</th><th>KEV</th>
-          <th>Confidence</th><th>Access</th><th>Status</th><th>Detected</th><th></th>
+          <th>Confidence</th><th title="Attacker × creds (CVSS Access Vector · Privileges Required)">Access</th><th>Status</th><th>Detected</th><th></th>
         </tr>
       </thead>
       <tbody></tbody>
@@ -111,7 +112,7 @@
     <div id="matches-empty" class="text-center text-muted py-4 small d-none">No vulnerabilities match the current filter.</div>
   </div>
   <div class="card-footer d-flex justify-content-between align-items-center">
-    <span id="matches-summary" class="text-muted small"></span>
+    <span id="matches-summary" class="text-muted text-xs"></span>
     <nav><ul id="matches-pag" class="pagination pagination-sm mb-0"></ul></nav>
   </div>
 </div>
@@ -217,7 +218,7 @@
         <h6 class="modal-title mb-0">Decommission asset?</h6>
         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
       </div>
-      <div class="modal-body small">This asset will no longer be scanned for vulnerabilities. You can reactivate it later from the asset list.</div>
+      <div class="modal-body small">This asset will no longer be scanned for vulnerabilities. You can reactivate it later from this page.</div>
       <div class="modal-footer py-2">
         <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
         <button type="button" class="btn btn-sm btn-danger" id="decomm-confirm-btn">Decommission</button>

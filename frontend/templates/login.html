@@ -3,7 +3,7 @@
 {% block content %}
 <div style="width:100%;max-width:340px;margin:0 auto">
   <div class="text-center mb-4">
-    <img src="/static/favicon.svg" alt="logo" style="height:80px;width:auto;margin-bottom:16px;opacity:0.9;">
+    <img src="{{ app_logo }}" alt="logo" style="height:80px;width:auto;max-width:220px;margin-bottom:16px;opacity:0.9;object-fit:contain;">
     <div style="font-size:var(--text-md);font-weight:600;color:var(--text-primary);margin-bottom:4px">{{ app_name }}</div>
     <div class="text-muted text-xs">CVE threat intelligence platform</div>
   </div>

@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import cast, nullslast, or_, Text
+from sqlalchemy import case, cast, nullslast, or_, Text
 from sqlalchemy.orm import Session
 
 from app.api._filters import like_escape
@@ -63,6 +63,7 @@ def global_search(
         )
 
     # --- CVEs ---
+    sev_rank = case(_SEV_ORDER, value=CVECache.severity, else_=0)
     cve_rows = (
         db.query(CVECache)
         .filter(
@@ -73,7 +74,7 @@ def global_search(
             ),
         )
         .order_by(
-            nullslast(CVECache.severity.desc()),
+            sev_rank.desc(),
             nullslast(CVECache.epss_score.desc()),
         )
         .limit(5)

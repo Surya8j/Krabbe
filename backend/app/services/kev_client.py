@@ -34,7 +34,7 @@ async def refresh_kev_flags(db: Session) -> int:
                 r.raise_for_status()
                 data = r.json()
                 break
-            except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError) as e:
+            except (httpx.HTTPError, ValueError) as e:
                 last_exc = e
                 if is_dns_failure(e):
                     raise RuntimeError(

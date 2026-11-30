@@ -3,16 +3,25 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user, verify_csrf
+from app.api.deps import COOKIE_NAME, current_user, verify_csrf
 from app.database import get_db
 from app.models import User
 from app.models.session import UserSession
 from app.services.audit_service import write_audit
+from app.services.auth_service import decode_access_token
 
 router = APIRouter(prefix="/api/sessions", tags=["sessions"])
+
+
+def _current_jti(request: Request) -> str | None:
+    token = request.cookies.get(COOKIE_NAME)
+    if not token:
+        return None
+    payload = decode_access_token(token)
+    return (payload or {}).get("jti")
 
 
 def _fmt(row: UserSession, current_jti: str | None = None) -> dict:
@@ -31,17 +40,19 @@ def _fmt(row: UserSession, current_jti: str | None = None) -> dict:
 
 @router.get("/mine")
 def my_sessions(
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> list:
     """List the current user's own active sessions."""
+    jti = _current_jti(request)
     rows = (
         db.query(UserSession)
         .filter(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
         .order_by(UserSession.last_seen_at.desc())
         .all()
     )
-    return [_fmt(r) for r in rows]
+    return [_fmt(r, jti) for r in rows]
 
 
 @router.post("/revoke/{session_id}", dependencies=[Depends(verify_csrf)])
@@ -68,12 +79,14 @@ def revoke_session(
 
 @router.get("/all")
 def all_sessions(
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(current_user),
 ) -> list:
     """Admin: list all active sessions across all users."""
     if user.role not in ("admin", "superadmin"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin only")
+    jti = _current_jti(request)
     rows = (
         db.query(UserSession, User.username)
         .join(User, User.id == UserSession.user_id)
@@ -83,7 +96,7 @@ def all_sessions(
     )
     result = []
     for sess, username in rows:
-        d = _fmt(sess)
+        d = _fmt(sess, jti)
         d["username"] = username
         result.append(d)
     return result

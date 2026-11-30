@@ -3,21 +3,24 @@
 {% block content %}
 
 <div class="page-header">
-  <div class="page-header-title">Job History</div>
+  <div>
+    <div class="page-header-title">Job History</div>
+    <div class="page-header-sub">Execution history and live progress of background ingestion and vulnerability scan jobs.</div>
+  </div>
   <div class="page-header-actions">
-    <span class="text-muted small">Auto-refreshes every 5s &middot; Last: <span id="jobs-last-refresh">—</span></span>
+    <span class="text-muted text-xs">Auto-refreshes every 5s &middot; Last: <span id="jobs-last-refresh">—</span></span>
   </div>
 </div>
 
 <!-- Backfill card -->
 <div class="card mb-3">
-  <div class="card-header">CVE Backfill</div>
+  <div class="card-header">Historical Backfill</div>
   <div class="card-body">
-    <p class="text-muted small mb-3">Fetch CVEs from NVD for a specific date range. Useful for pulling in historical data not yet in the cache. Runs as a <code>cve_fetch</code> job — results appear in the table below.</p>
+    <p class="text-muted small mb-3">Fetch historical NVD CVEs, Watchlist matches, and GitHub Advisories from a start date and re-scan assets. Progress appears in the table below.</p>
     <div class="row g-2 align-items-end">
       <div class="col-auto">
         <label class="form-label small mb-1">Start date</label>
-        <input type="date" class="form-control form-control-sm" id="backfill-start" style="width:160px">
+        <input type="date" class="form-control form-control-sm" id="backfill-start" min="2026-05-07" style="width:160px">
       </div>
       <div class="col-auto">
         <button class="btn btn-sm btn-primary" id="backfill-btn">Run Backfill</button>
@@ -29,42 +32,179 @@
   </div>
 </div>
 
-<div class="card mb-3"><div class="card-body">
-  <div class="row g-2">
-    <div class="col-md-4"><select class="form-select" id="filter-job">
+<div class="card mb-3 filter-bar-card"><div class="card-body py-2">
+  <div class="row g-2 align-items-end">
+    <div class="col-md-4">
+      <label class="form-label mb-1">Job</label>
+      <select class="form-select form-select-sm" id="filter-job">
       <option value="">All jobs</option>
       <option value="cve_fetch">cve_fetch</option>
       <option value="cpe_refresh">cpe_refresh</option>
       <option value="match_scan">match_scan</option>
       <option value="kev_refresh">kev_refresh</option>
       <option value="epss_refresh">epss_refresh</option>
+      <option value="ghsa_fetch">ghsa_fetch</option>
       <option value="watchlist_fetch">watchlist_fetch</option>
       <option value="manual_scan">manual_scan</option>
       <option value="retention_cleanup">retention_cleanup</option>
     </select></div>
-    <div class="col-md-4"><select class="form-select" id="filter-status">
+    <div class="col-md-4">
+      <label class="form-label mb-1">Status</label>
+      <select class="form-select form-select-sm" id="filter-status">
       <option value="">All statuses</option>
       <option value="running">Running</option>
       <option value="success">Success</option>
+      <option value="partial">Partial</option>
       <option value="failed">Failed</option>
     </select></div>
   </div>
 </div></div>
 
-<div class="card"><div class="card-body p-0">
-  <table class="table table-sm table-hover mb-0" id="jobs-table">
-    <thead class="table-light"><tr>
-      <th>ID</th><th>Job</th><th>By</th><th>Status</th>
-      <th>Started</th><th>Completed</th><th>Items</th><th>Progress / Error</th>
-    </tr></thead>
-    <tbody></tbody>
-  </table>
-</div></div>
+<div class="card">
+  <div class="card-body p-0 overflow-x-auto">
+    <table class="table table-sm table-hover mb-0" id="jobs-table">
+      <thead class="table-light"><tr>
+        <th>ID</th><th>Job</th><th>By</th><th>Status</th>
+        <th>Started</th><th>Completed</th><th>Items</th><th>Progress / Error</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="card-footer d-flex justify-content-between align-items-center">
+    <span class="text-xs text-muted" id="jobs-summary"></span>
+    <nav><ul class="pagination pagination-sm mb-0" id="jobs-pagination"></ul></nav>
+  </div>
+</div>
 
 {% endblock %}
 {% block scripts %}
 <script>
 let _state = { page: 1, page_size: 50 };
+const _expandedErrors = new Set();
+const _expandedParents = new Set();
+
+function _buildJobRow(r, isChild, _toUtc) {
+  const tr = document.createElement("tr");
+  if (isChild) {
+    tr.className = "job-child-row";
+    tr.style.background = "var(--bg-subtle, rgba(128,128,128,0.05))";
+  }
+  const hasFailed = r.details && r.details.failed > 0;
+  const hasWarnings = r.details && r.details.warnings && r.details.warnings.length > 0;
+
+  const cell = (text, cls) => {
+    const td = document.createElement("td");
+    if (cls) td.className = cls;
+    if (text !== undefined) td.textContent = text;
+    return td;
+  };
+
+  tr.appendChild(cell(r.id, isChild ? "text-muted small ps-3" : ""));
+
+  const tdJob = document.createElement("td");
+  if (isChild) {
+    tdJob.className = "small text-muted";
+    tdJob.textContent = "↳ " + r.job_name;
+  } else {
+    const kids = Array.isArray(r.children) ? r.children : [];
+    if (kids.length > 0) {
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "btn btn-link btn-sm p-0 me-1 text-decoration-none";
+      const isOpen = _expandedParents.has(r.id);
+      toggleBtn.textContent = (isOpen ? "▾ " : "▸ ") + r.job_name;
+      const stepBadge = document.createElement("span");
+      stepBadge.className = "badge bg-light text-dark ms-1";
+      stepBadge.textContent = kids.length + " steps";
+      toggleBtn.addEventListener("click", () => {
+        if (_expandedParents.has(r.id)) _expandedParents.delete(r.id);
+        else _expandedParents.add(r.id);
+        load();
+      });
+      tdJob.appendChild(toggleBtn);
+      tdJob.appendChild(stepBadge);
+    } else {
+      tdJob.textContent = r.job_name;
+      if (r.parent_run_id) {
+        const pBadge = document.createElement("span");
+        pBadge.className = "badge bg-light text-dark ms-1";
+        pBadge.textContent = "parent #" + r.parent_run_id;
+        tdJob.appendChild(pBadge);
+      }
+    }
+  }
+  tr.appendChild(tdJob);
+
+  tr.appendChild(cell(r.triggered_by || "schedule", isChild ? "small text-muted" : ""));
+
+  const tdStatus = document.createElement("td");
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  if (r.status === "running") {
+    badge.classList.add("bg-primary"); badge.textContent = "running";
+  } else if (r.status === "partial") {
+    badge.classList.add("bg-warning", "text-dark"); badge.textContent = "partial";
+  } else if (r.status === "success" && (hasFailed || hasWarnings)) {
+    badge.classList.add("bg-warning", "text-dark"); badge.textContent = "success (partial)";
+  } else if (r.status === "success") {
+    badge.classList.add("bg-success"); badge.textContent = "success";
+  } else {
+    badge.classList.add("bg-danger"); badge.textContent = "failed";
+  }
+  tdStatus.appendChild(badge);
+  tr.appendChild(tdStatus);
+
+  tr.appendChild(cell(r.started_at ? _toUtc(r.started_at).toLocaleString() : "—", "small"));
+  tr.appendChild(cell(r.completed_at ? _toUtc(r.completed_at).toLocaleString() : "—", "small"));
+
+  const tdItems = cell(r.items_processed ?? "—", "small");
+  if (hasFailed) {
+    const fs = document.createElement("span");
+    fs.className = "text-danger small";
+    fs.textContent = " (" + r.details.failed + " failed)";
+    tdItems.appendChild(fs);
+  }
+  tr.appendChild(tdItems);
+
+  const tdDetail = document.createElement("td");
+  tdDetail.className = "small";
+  if (r.error_message) {
+    const full = r.error_message;
+    const short = full.slice(0, 200);
+    const span = document.createElement("span");
+    span.className = "text-danger";
+    let expanded = _expandedErrors.has(r.id);
+    const textNode = document.createTextNode(expanded ? full : short);
+    span.appendChild(textNode);
+    if (full.length > 200) {
+      const expandBtn = document.createElement("button");
+      expandBtn.type = "button";
+      expandBtn.className = "btn btn-link btn-sm p-0 text-danger ms-1";
+      expandBtn.style.cssText = "vertical-align:baseline;font-size:inherit";
+      expandBtn.textContent = expanded ? "[collapse]" : "[…]";
+      expandBtn.addEventListener("click", () => {
+        expanded = !expanded;
+        if (expanded) _expandedErrors.add(r.id); else _expandedErrors.delete(r.id);
+        textNode.textContent = expanded ? full : short;
+        expandBtn.textContent = expanded ? "[collapse]" : "[…]";
+      });
+      span.appendChild(expandBtn);
+    }
+    tdDetail.appendChild(span);
+  } else if (hasWarnings) {
+    const span = document.createElement("span");
+    span.className = "text-warning";
+    r.details.warnings.slice(0, 5).forEach((w, i) => {
+      if (i > 0) span.appendChild(document.createElement("br"));
+      span.appendChild(document.createTextNode(w));
+    });
+    tdDetail.appendChild(span);
+  } else {
+    tdDetail.textContent = r.progress_message || "—";
+  }
+  tr.appendChild(tdDetail);
+  return tr;
+}
 
 async function load() {
   const p = new URLSearchParams({ page: _state.page, page_size: _state.page_size });
@@ -78,99 +218,48 @@ async function load() {
   document.getElementById("jobs-last-refresh").textContent = new Date().toLocaleTimeString();
   const tbody = document.querySelector("#jobs-table tbody");
   tbody.innerHTML = "";
+  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   data.items.forEach(r => {
-    const tr = document.createElement("tr");
-    const hasFailed = r.details && r.details.failed > 0;
-    const hasWarnings = r.details && r.details.warnings && r.details.warnings.length > 0;
-
-    const cell = (text, cls) => {
-      const td = document.createElement("td");
-      if (cls) td.className = cls;
-      if (text !== undefined) td.textContent = text;
-      return td;
-    };
-
-    tr.appendChild(cell(r.id));
-    tr.appendChild(cell(r.job_name));
-    tr.appendChild(cell(r.triggered_by || "schedule"));
-
-    const tdStatus = document.createElement("td");
-    const badge = document.createElement("span");
-    badge.className = "badge";
-    if (r.status === "running") {
-      badge.classList.add("bg-primary"); badge.textContent = "running";
-    } else if (r.status === "partial") {
-      badge.classList.add("bg-warning", "text-dark"); badge.textContent = "partial";
-    } else if (r.status === "success" && (hasFailed || hasWarnings)) {
-      badge.classList.add("bg-warning", "text-dark"); badge.textContent = "success (partial)";
-    } else if (r.status === "success") {
-      badge.classList.add("bg-success"); badge.textContent = "success";
-    } else {
-      badge.classList.add("bg-danger"); badge.textContent = "failed";
+    tbody.appendChild(_buildJobRow(r, false, _toUtc));
+    if (Array.isArray(r.children) && r.children.length > 0 && _expandedParents.has(r.id)) {
+      r.children.forEach(child => tbody.appendChild(_buildJobRow(child, true, _toUtc)));
     }
-    tdStatus.appendChild(badge);
-    tr.appendChild(tdStatus);
-
-    tr.appendChild(cell(new Date(r.started_at).toLocaleString(), "small"));
-    tr.appendChild(cell(r.completed_at ? new Date(r.completed_at).toLocaleString() : "—", "small"));
-
-    const tdItems = cell(r.items_processed ?? "—", "small");
-    if (hasFailed) {
-      const fs = document.createElement("span");
-      fs.className = "text-danger small";
-      fs.textContent = " (" + r.details.failed + " failed)";
-      tdItems.appendChild(fs);
-    }
-    tr.appendChild(tdItems);
-
-    const tdDetail = document.createElement("td");
-    tdDetail.className = "small";
-    if (r.error_message) {
-      const full = r.error_message;
-      const short = full.slice(0, 200);
-      const span = document.createElement("span");
-      span.className = "text-danger";
-      span.title = full;
-      const textNode = document.createTextNode(short);
-      span.appendChild(textNode);
-      if (full.length > 200) {
-        const expandBtn = document.createElement("button");
-        expandBtn.type = "button";
-        expandBtn.className = "btn btn-link btn-sm p-0 text-danger ms-1";
-        expandBtn.style.cssText = "vertical-align:baseline;font-size:inherit";
-        expandBtn.textContent = "[…]";
-        let expanded = false;
-        expandBtn.addEventListener("click", () => {
-          expanded = !expanded;
-          textNode.textContent = expanded ? full : short;
-          expandBtn.textContent = expanded ? "[collapse]" : "[…]";
-        });
-        span.appendChild(expandBtn);
-      }
-      tdDetail.appendChild(span);
-    } else if (hasWarnings) {
-      const span = document.createElement("span");
-      span.className = "text-warning";
-      r.details.warnings.slice(0, 5).forEach((w, i) => {
-        if (i > 0) span.appendChild(document.createElement("br"));
-        span.appendChild(document.createTextNode(w));
-      });
-      tdDetail.appendChild(span);
-    } else {
-      tdDetail.textContent = r.progress_message || "—";
-    }
-    tr.appendChild(tdDetail);
-
-    tbody.appendChild(tr);
   });
+
+  const total = data.total || 0;
+  const summary = document.getElementById("jobs-summary");
+  if (summary) {
+    if (total === 0) {
+      summary.textContent = "0 jobs";
+    } else {
+      const start = (_state.page - 1) * _state.page_size + 1;
+      const end = start + data.items.length - 1;
+      summary.textContent = start + "–" + end + " of " + total.toLocaleString() + " jobs";
+    }
+  }
+  const pag = document.getElementById("jobs-pagination");
+  if (pag && window.renderPagination) {
+    window.renderPagination(pag, {
+      page: _state.page,
+      total: total,
+      page_size: _state.page_size,
+    }, {
+      onPage: (newPage) => {
+        _state.page = newPage;
+        load();
+      },
+    });
+  }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("backfill-btn").addEventListener("click", async () => {
     const start = document.getElementById("backfill-start").value;
-    const end   = new Date().toISOString().slice(0, 10);
+    const nowLocal = new Date();
+    const end = nowLocal.getFullYear() + "-" + String(nowLocal.getMonth() + 1).padStart(2, "0") + "-" + String(nowLocal.getDate()).padStart(2, "0");
     const msg   = document.getElementById("backfill-msg");
     if (!start) { msg.className = "small text-danger"; msg.textContent = "Start date is required."; return; }
+    if (start < "2026-05-07") { msg.className = "small text-danger"; msg.textContent = "Start date cannot be before 2026-05-07."; return; }
     if (start >= end) { msg.className = "small text-danger"; msg.textContent = "Start date must be before today."; return; }
     const btn = document.getElementById("backfill-btn");
     btn.disabled = true;

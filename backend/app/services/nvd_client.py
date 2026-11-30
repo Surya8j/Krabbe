@@ -30,21 +30,31 @@ class _RateLimiter:
     def __init__(self, window_seconds: int = 30) -> None:
         self._window = window_seconds
         self._timestamps: deque[float] = deque()
+        self._lock: asyncio.Lock | None = None
+        self._lock_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self._lock_loop is not loop:
+            self._lock = asyncio.Lock()
+            self._lock_loop = loop
+        return self._lock
 
     async def acquire(self, max_requests: int) -> None:
-        now = time.monotonic()
-        cutoff = now - self._window
-        while self._timestamps and self._timestamps[0] < cutoff:
-            self._timestamps.popleft()
-        if len(self._timestamps) >= max_requests:
-            wait = self._window - (now - self._timestamps[0]) + 0.05
-            logger.debug(f"NVD rate limit: sleeping {wait:.1f}s")
-            await asyncio.sleep(max(wait, 0))
+        async with self._get_lock():
             now = time.monotonic()
             cutoff = now - self._window
             while self._timestamps and self._timestamps[0] < cutoff:
                 self._timestamps.popleft()
-        self._timestamps.append(time.monotonic())
+            if len(self._timestamps) >= max_requests:
+                wait = self._window - (now - self._timestamps[0]) + 0.05
+                logger.debug(f"NVD rate limit: sleeping {wait:.1f}s")
+                await asyncio.sleep(max(wait, 0))
+                now = time.monotonic()
+                cutoff = now - self._window
+                while self._timestamps and self._timestamps[0] < cutoff:
+                    self._timestamps.popleft()
+            self._timestamps.append(time.monotonic())
 
 
 _limiter = _RateLimiter()
@@ -81,25 +91,18 @@ async def _request(client: httpx.AsyncClient, url: str, params: dict) -> dict[st
     last_exc: Exception | None = None
     last_status: int | None = None
     attempts = _retry_attempts()
+    req_timeout = _request_timeout()
+    hard_timeout = max(req_timeout * 2.5, 45.0)
     for attempt in range(attempts):
         await _limiter.acquire(_max_per_window())
         try:
-            timeout = _request_timeout()
-            # httpx's own `timeout=` is a *per-read* timeout: it resets on
-            # every chunk received, so a response NVD trickles out slowly
-            # enough to never go quiet for a full `timeout` window can run
-            # far longer than intended without httpx ever raising anything —
-            # observed in practice as a request hanging for 20+ minutes with
-            # an established connection and near-zero CPU use, no exception,
-            # no retry. asyncio.wait_for enforces a hard wall-clock deadline
-            # regardless of how the underlying I/O behaves, closing that gap.
-            r = await asyncio.wait_for(
-                client.get(url, params=params, headers=headers, timeout=timeout),
-                timeout=timeout,
-            )
+            async def _do_get() -> httpx.Response:
+                return await client.get(url, params=params, headers=headers, timeout=req_timeout)
+
+            r = await asyncio.wait_for(_do_get(), timeout=hard_timeout)
             if r.status_code == 200:
                 return r.json()
-            if r.status_code in (403, 429, 500, 503):
+            if r.status_code in (403, 429, 500, 502, 503, 504):
                 last_status = r.status_code
                 wait = _retry_backoff() * (2 ** attempt)
                 logger.warning(
@@ -108,8 +111,7 @@ async def _request(client: httpx.AsyncClient, url: str, params: dict) -> dict[st
                 await asyncio.sleep(wait)
                 continue
             r.raise_for_status()
-        except (httpx.TimeoutException, httpx.NetworkError,
-                httpx.RemoteProtocolError, asyncio.TimeoutError) as e:
+        except (asyncio.TimeoutError, httpx.TimeoutException, httpx.NetworkError, ValueError) as e:
             last_exc = e
             # DNS failures won't resolve in 6-12 s — fail fast so jobs surface
             # the underlying "network broken" diagnosis instead of grinding
@@ -118,7 +120,7 @@ async def _request(client: httpx.AsyncClient, url: str, params: dict) -> dict[st
                 raise RuntimeError(
                     f"NVD request failed — DNS resolution error for {url!r}. "
                     f"Check container network / upstream DNS."
-                ) from e
+                ) from None
             wait = _retry_backoff() * (2 ** attempt)
             logger.warning(f"NVD {type(e).__name__} on attempt {attempt + 1}; sleeping {wait:.0f}s")
             await asyncio.sleep(wait)
@@ -126,9 +128,25 @@ async def _request(client: httpx.AsyncClient, url: str, params: dict) -> dict[st
     raise RuntimeError(f"NVD request failed after {attempts} attempts: {detail}")
 
 
+def to_utc_naive(val: datetime | str) -> datetime:
+    """Normalize an ISO string or naive/aware datetime to naive UTC."""
+    if isinstance(val, str):
+        s = val.strip().strip('"')
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+    else:
+        dt = val
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
 def _iso(dt: datetime) -> str:
-    """NVD expects extended ISO-8601 with seconds precision."""
-    if dt.tzinfo is None:
+    """NVD expects extended ISO-8601 in UTC with millisecond precision."""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    else:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
 
@@ -152,11 +170,11 @@ async def _paginate(
     Mutates ``params['startIndex']`` to advance — callers should not reuse the
     dict between iterations of an outer loop unless they reset it.
     """
-    page_size = int(params.get("resultsPerPage", 0)) or None
     params.setdefault("startIndex", 0)
     while True:
         data = await _request(client, url, params)
-        for entry in data.get(container_key, []):
+        items = data.get(container_key, [])
+        for entry in items:
             if item_key is not None:
                 obj = entry.get(item_key)
                 if obj:
@@ -164,13 +182,13 @@ async def _paginate(
             else:
                 yield entry
         total = data.get("totalResults", 0)
-        step = page_size or int(params.get("resultsPerPage", 0)) or len(data.get(container_key, []))
+        step = len(items) or int(params.get("resultsPerPage", 0))
         if not step:
             return  # defensive: avoid infinite loop on degenerate response
         params["startIndex"] += step
         if on_progress:
             on_progress(f"{container_key}: {min(params['startIndex'], total)} / {total}")
-        if params["startIndex"] >= total:
+        if params["startIndex"] >= total or not items:
             return
 
 
@@ -220,11 +238,13 @@ async def iter_cves_chunked(
     on_progress=None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Walk an arbitrarily large date range by chunking into 120-day windows."""
+    start_u = to_utc_naive(start)
+    end_u = to_utc_naive(end)
     max_days = int(config.get("nvd.max_date_window_days", 120))
     chunk = timedelta(days=max_days)
-    cursor = start
-    while cursor < end:
-        chunk_end = min(cursor + chunk, end)
+    cursor = start_u
+    while cursor < end_u:
+        chunk_end = min(cursor + chunk, end_u)
         if on_progress:
             on_progress(f"Fetching {cursor.date()} → {chunk_end.date()}")
         async for cve in iter_cves_by_modified_window(cursor, chunk_end, kev_only=kev_only):
@@ -236,27 +256,37 @@ async def iter_cves_by_keyword(
     keyword: str,
     *,
     pub_start: datetime | None = None,
+    incremental: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Yield CVEs from NVD matching a keyword search, chunked into 120-day windows."""
+    """Yield CVEs from NVD matching a keyword search, chunked into 120-day windows.
+
+    When ``incremental=True``, filters by ``lastModStartDate``/``lastModEndDate``
+    instead of ``pubStartDate``/``pubEndDate`` so CVEs initially published as
+    Awaiting Analysis and scored by NVD >24h later are still picked up.
+    """
     url = config.get("nvd.cve_api_url")
     page_size = int(config.get("nvd.results_per_page", 2000))
     max_days = int(config.get("nvd.max_date_window_days", 120))
 
     if pub_start is None:
         raw = config.get("nvd.historical_start_date", "2020-01-01")
-        pub_start = datetime.fromisoformat(str(raw).strip('"'))
+        start_dt = to_utc_naive(str(raw))
+    else:
+        start_dt = to_utc_naive(pub_start)
 
-    pub_end = datetime.now(timezone.utc).replace(tzinfo=None)
+    end_dt = datetime.now(timezone.utc).replace(tzinfo=None)
     chunk = timedelta(days=max_days)
-    cursor = pub_start
+    cursor = start_dt
+    start_key = "lastModStartDate" if incremental else "pubStartDate"
+    end_key = "lastModEndDate" if incremental else "pubEndDate"
 
     async with httpx.AsyncClient() as client:
-        while cursor < pub_end:
-            chunk_end = min(cursor + chunk, pub_end)
+        while cursor < end_dt:
+            chunk_end = min(cursor + chunk, end_dt)
             params: dict[str, Any] = {
                 "keywordSearch": keyword,
-                "pubStartDate": _iso(cursor),
-                "pubEndDate": _iso(chunk_end),
+                start_key: _iso(cursor),
+                end_key: _iso(chunk_end),
                 "resultsPerPage": page_size,
                 "startIndex": 0,
             }
@@ -274,7 +304,7 @@ async def iter_cves_by_cpe(
     page_size = int(config.get("nvd.results_per_page", 2000))
 
     params: dict[str, Any] = {
-        "cpeName": cpe_name,
+        "virtualMatchString": cpe_name,
         "resultsPerPage": page_size,
         "startIndex": 0,
     }
@@ -295,13 +325,46 @@ async def iter_cpe_dictionary(
     url = config.get("nvd.cpe_api_url")
     page_size = int(config.get("nvd.cpe_results_per_page", 10000))
 
-    params: dict[str, Any] = {"resultsPerPage": page_size, "startIndex": 0}
-    if last_mod_start and last_mod_end:
-        params["lastModStartDate"] = _iso(last_mod_start)
-        params["lastModEndDate"] = _iso(last_mod_end)
-
     async with httpx.AsyncClient() as client:
-        async for cpe in _paginate(client, url, params,
-                                   container_key="products", item_key="cpe",
-                                   on_progress=on_progress):
-            yield cpe
+        if last_mod_start and last_mod_end:
+            max_days = int(config.get("nvd.max_date_window_days", 120))
+            chunk = timedelta(days=max_days)
+            cursor = to_utc_naive(last_mod_start)
+            end_u = to_utc_naive(last_mod_end)
+            while cursor < end_u:
+                chunk_end = min(cursor + chunk, end_u)
+                params: dict[str, Any] = {
+                    "resultsPerPage": page_size,
+                    "startIndex": 0,
+                    "lastModStartDate": _iso(cursor),
+                    "lastModEndDate": _iso(chunk_end),
+                }
+                async for cpe in _paginate(client, url, params,
+                                           container_key="products", item_key="cpe",
+                                           on_progress=on_progress):
+                    yield cpe
+                cursor = chunk_end
+        else:
+            params = {"resultsPerPage": page_size, "startIndex": 0}
+            async for cpe in _paginate(client, url, params,
+                                       container_key="products", item_key="cpe",
+                                       on_progress=on_progress):
+                yield cpe
+
+
+async def fetch_cve_by_id(cve_id: str) -> dict[str, Any] | None:
+    """Fetch a single CVE by ID directly from the NIST NVD 2.0 API.
+
+    Returns the inner ``cve`` dict if found, or ``None`` if NVD has no record
+    for ``cve_id``.
+    """
+    url = config.get("nvd.cve_api_url") or "https://services.nvd.nist.gov/rest/json/cves/2.0"
+    params = {"cveId": cve_id.strip().upper()}
+    async with httpx.AsyncClient() as client:
+        data = await _request(client, url, params)
+    vulns = data.get("vulnerabilities") or []
+    if not vulns:
+        return None
+    return vulns[0].get("cve")
+
+
