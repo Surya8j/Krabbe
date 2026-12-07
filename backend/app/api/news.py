@@ -11,7 +11,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
-from app.api._intel import IntelFilterParams, build_intel_query, default_since
+from app.api._intel import IntelFilterParams, build_intel_query
 from app.database import get_db
 from app.models import CVECache, CVEAffectedProduct, User
 from app.models.watchlist import UserWatchlistKeyword
@@ -47,17 +47,6 @@ class NewsStats(BaseModel):
     medium: int
     low: int
     kev: int
-
-
-# Backwards-compat re-exports for callers that imported these directly.
-# bulk_ignore_by_filter in watchlist.py uses _watchlist_filter and _default_since.
-def _default_since() -> date:
-    return default_since()
-
-
-def _watchlist_filter(qry, watchlist: Optional[str]):
-    from app.api._filters import apply_text_search
-    return apply_text_search(qry, [CVECache.cve_id, CVECache.description], watchlist, sep=",")
 
 
 def _params(

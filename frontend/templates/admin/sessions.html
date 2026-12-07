@@ -46,15 +46,14 @@ async function load() {
     tbody.appendChild(tr);
     return;
   }
-  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   rows.forEach(r => {
     const tr = document.createElement("tr");
     const ua = (r.user_agent || "—").substring(0, 80);
     tr.appendChild(_td(r.username, "fw-semibold"));
     tr.appendChild(_td(r.ip_address || "—", "font-monospace text-xs"));
     tr.appendChild(_td(ua, "text-xs text-muted", r.user_agent || ""));
-    tr.appendChild(_td(r.created_at ? _toUtc(r.created_at).toLocaleString() : "—", "text-xs text-muted"));
-    tr.appendChild(_td(r.last_seen_at ? _toUtc(r.last_seen_at).toLocaleString() : "—", "text-xs text-muted"));
+    tr.appendChild(_td(window.formatDate(r.created_at), "text-xs text-muted"));
+    tr.appendChild(_td(window.formatDate(r.last_seen_at), "text-xs text-muted"));
     const actionTd = document.createElement("td");
     actionTd.className = "text-end";
     const btn = document.createElement("button");

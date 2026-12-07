@@ -720,14 +720,14 @@ async function loadTopCVEs() {
       ? '<a href="/assets/' + Number(r.assets[0].id) + '">' + window.escapeHtml(r.assets[0].label) + '</a>'
       : '<button class="btn btn-sm btn-outline-secondary py-0 dash-assets-btn" data-assets=\'' + escForAttr(JSON.stringify(r.assets)) + '\'>' + Number(r.asset_count) + ' assets</button>';
     const epss = r.epss_score != null
-      ? '<span class="text-muted">' + (r.epss_score * 100).toFixed(2) + '%</span>'
-      : '<span class="text-muted">—</span>';
+      ? window.epssBadgeHtml(r.epss_score, { bare: true })
+      : '<span class="text-muted text-xs">—</span>';
     const safeId = window.escapeHtml(r.cve_id || "");
     tr.innerHTML =
-      '<td><a href="#" data-cve="' + safeId + '">' + safeId + '</a></td>'
+      '<td><a href="#" class="font-monospace text-xs fw-semibold" data-cve="' + safeId + '">' + safeId + '</a></td>'
       + '<td>' + severityBadge(r.severity) + '</td>'
-      + '<td>' + (r.is_kev ? '<span class="badge kev-badge">KEV</span>' : "") + '</td>'
-      + '<td class="text-end">' + epss + '</td>'
+      + '<td>' + (r.is_kev ? '<span class="badge kev-badge">KEV</span>' : '<span class="text-muted text-xs">—</span>') + '</td>'
+      + '<td class="text-end font-monospace">' + epss + '</td>'
       + '<td class="text-end">' + assetCell + '</td>';
     tbody.appendChild(tr);
     const ab = tr.querySelector(".dash-assets-btn");

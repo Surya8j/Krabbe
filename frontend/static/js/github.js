@@ -11,34 +11,6 @@ const PREF_KEY = () => "u" + (window._uid || "0") + "_github_prefs";
 const WL_COLLAPSE_KEY = () => "u" + (window._uid || "0") + "_wl_collapsed_github";
 const escHtml = window.escapeHtml || (s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"));
 
-function _relTime(iso) {
-  if (!iso) return "—";
-  const d = window.parseUtc(iso);
-  if (!d || isNaN(d)) return iso;
-  const sec = Math.floor((Date.now() - d) / 1000);
-  if (sec < 60) return "just now";
-  if (sec < 3600) return Math.floor(sec / 60) + "m ago";
-  if (sec < 86400) return Math.floor(sec / 3600) + "h ago";
-  if (sec < 86400 * 30) return Math.floor(sec / 86400) + "d ago";
-  return d.toLocaleDateString();
-}
-
-function _fmtDate(iso) {
-  if (!iso) return "";
-  const d = window.parseUtc(iso);
-  if (!d || isNaN(d)) return iso;
-  return d.toISOString().slice(0, 10);
-}
-
-function _sevBadge(sev, score) {
-  const span = document.createElement("span");
-  const s = (sev || "UNKNOWN").toUpperCase();
-  span.className = "badge severity-" + s;
-  const name = s.charAt(0) + s.slice(1).toLowerCase();
-  span.textContent = score != null ? name + " " + score : name;
-  return span;
-}
-
 function _showSkeletonTable(tbody, rows = 10) {
   const frag = document.createDocumentFragment();
   for (let i = 0; i < rows; i++) {
@@ -178,7 +150,6 @@ function renderWatchlistTags() {
   _watchlist.forEach(entry => {
     const pill = document.createElement("span");
     pill.className = "badge bg-primary wl-tag d-inline-flex align-items-center gap-1 py-1 px-2";
-    pill.style.cssText = "font-size:0.8rem;margin:0 4px 4px 0;cursor:pointer";
     pill.dataset.id = entry.id || "";
 
     const count = entry.ghsa_count !== undefined
@@ -190,12 +161,12 @@ function renderWatchlistTags() {
     pill.title = escHtml(entry.keyword) + " · " + fetchedInfo + "\nClick to filter";
 
     const countBadge = count !== null && count > 0
-      ? '<span style="background:rgba(255,255,255,0.25);border-radius:8px;font-size:0.7em;padding:1px 5px;margin-left:2px">' + count + "</span>"
+      ? '<span class="wl-tag-count">' + count + "</span>"
       : "";
     pill.innerHTML =
       escHtml(entry.keyword) +
       countBadge +
-      '<button type="button" class="wl-remove-btn ms-1" style="background:none;border:none;color:rgba(255,255,255,0.6);font-size:0.8em;line-height:1;padding:0 2px;cursor:pointer" aria-label="Remove">✕</button>';
+      '<button type="button" class="wl-remove-btn ms-1" aria-label="Remove">✕</button>';
 
     pill.querySelector(".wl-remove-btn").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -343,7 +314,8 @@ function _affectedTags(affected) {
 
     if (pkg.vulnerable_version_range) {
       const ver = document.createElement("div");
-      ver.style.cssText = "font-size:0.67rem;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:2px";
+      ver.className = "font-monospace";
+      ver.style.cssText = "font-size:var(--text-2xs);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:2px";
       ver.textContent = pkg.vulnerable_version_range;
       ver.title = pkg.vulnerable_version_range;
       entry.appendChild(ver);
@@ -443,7 +415,7 @@ function _renderTable(items) {
 
     // 2. Severity (with CVSS score, matching CVE Intel)
     const tdSev = document.createElement("td");
-    tdSev.appendChild(_sevBadge(item.severity, item.cvss_score));
+    tdSev.appendChild(window.severityScoreBadgeNode(item.severity, item.cvss_score));
     tr.appendChild(tdSev);
 
     // 3. Access (Attacker × creds)
@@ -558,9 +530,9 @@ function _renderTable(items) {
     const tdPub = document.createElement("td");
     tdPub.dataset.col = "published";
     tdPub.className = "text-xs text-muted";
-    tdPub.textContent = _relTime(item.published_at);
+    tdPub.textContent = window.formatRelativeTime(item.published_at);
     if (item.published_at) {
-      tdPub.title = _fmtDate(item.published_at);
+      tdPub.title = window.formatIsoDate(item.published_at);
     }
     tr.appendChild(tdPub);
 

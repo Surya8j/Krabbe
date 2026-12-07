@@ -58,7 +58,7 @@ function renderComponents(cpes) {
     tr.className = "comp-row";
     tr.innerHTML =
       "<td class='small fw-semibold'>" + escapeHtml(c.label || "—") + "</td>" +
-      "<td class='small'><code style='font-size:0.75rem'>" + escapeHtml(c.cpe_string) + "</code></td>" +
+      "<td class='small'><code class='text-xs'>" + escapeHtml(c.cpe_string) + "</code></td>" +
       "<td class='small text-muted'>" + escapeHtml(c.version_type || "semantic") + "</td>" +
       "<td class='small comp-vuln-count' data-label='" + escapeHtml(c.label || "") + "'>—</td>" +
       "<td><button class='btn btn-sm btn-outline-danger py-0 px-1 comp-del-btn' data-i='" + i + "'>✕</button></td>";

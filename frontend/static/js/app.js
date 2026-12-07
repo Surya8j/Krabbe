@@ -150,23 +150,41 @@
 
   window.formatDate = function (iso) {
     if (!iso) return "—";
-    return window.parseUtc(iso).toLocaleString();
+    const d = window.parseUtc(iso);
+    return d && !isNaN(d) ? d.toLocaleString() : String(iso);
+  };
+
+  window.formatIsoDate = function (iso) {
+    if (!iso) return "";
+    const d = window.parseUtc(iso);
+    return d && !isNaN(d) ? d.toISOString().slice(0, 10) : String(iso);
   };
 
   window.formatRelativeTime = function (iso) {
     if (!iso) return "—";
-    const ms = Date.now() - window.parseUtc(iso).getTime();
-    const s = Math.round(ms / 1000);
-    if (s < 60) return s + "s ago";
-    if (s < 3600) return Math.round(s / 60) + "m ago";
-    if (s < 86400) return Math.round(s / 3600) + "h ago";
-    return Math.round(s / 86400) + "d ago";
+    const d = window.parseUtc(iso);
+    if (!d || isNaN(d)) return String(iso);
+    const s = Math.floor((Date.now() - d.getTime()) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return Math.floor(s / 60) + "m ago";
+    if (s < 86400) return Math.floor(s / 3600) + "h ago";
+    if (s < 86400 * 30) return Math.floor(s / 86400) + "d ago";
+    return d.toLocaleDateString();
   };
 
   window.severityBadge = function (sev) {
     const s = String(sev || "UNKNOWN");
     const cls = s.replace(/[^A-Za-z0-9_-]/g, "");
     return '<span class="badge severity-' + cls + '">' + escapeHtml(s) + "</span>";
+  };
+
+  window.severityScoreBadgeNode = function (sev, score) {
+    const span = document.createElement("span");
+    const s = String(sev || "UNKNOWN").toUpperCase().replace(/[^A-Za-z0-9_-]/g, "");
+    span.className = "badge severity-" + s;
+    const name = s.charAt(0) + s.slice(1).toLowerCase();
+    span.textContent = score != null ? name + " " + score : name;
+    return span;
   };
 
   // Auto-attach show/hide toggles to every `<div class="pw-toggle-wrap">`
@@ -222,11 +240,6 @@
   }
   document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll(".pw-toggle-wrap").forEach(_initPwToggle);
-    // For dynamically-added forms (admin create user temp-password preview,
-    // etc.), expose a manual hook.
-    window.attachPasswordToggles = (root) => {
-      (root || document).querySelectorAll(".pw-toggle-wrap").forEach(_initPwToggle);
-    };
   });
 
   // Standardised empty-state renderer used across list pages. Builds the
@@ -972,9 +985,9 @@
       +      "</div>"
       + "<dl class='row small'>"
       +   '<dt class="col-sm-3">Published</dt>'
-      +   '<dd class="col-sm-9">' + (c.published_date ? window.parseUtc(c.published_date).toLocaleString() : "—") + "</dd>"
+      +   '<dd class="col-sm-9">' + window.formatDate(c.published_date) + "</dd>"
       +   '<dt class="col-sm-3">Last modified</dt>'
-      +   '<dd class="col-sm-9">' + (c.last_modified_date ? window.parseUtc(c.last_modified_date).toLocaleString() : "—") + "</dd>"
+      +   '<dd class="col-sm-9">' + window.formatDate(c.last_modified_date) + "</dd>"
       + "</dl>"
       + "<h6>Description</h6>"
       + '<p style="white-space:pre-wrap">' + escapeHtml(c.description || "") + "</p>"
@@ -983,8 +996,8 @@
       + refsHtml
       + '<div id="ai-summary-wrap" class="mt-3 pt-2" style="border-top:1px solid rgba(128,128,128,0.2)">'
       +   '<div class="d-flex align-items-center gap-2" style="margin-bottom:4px">'
-      +     '<span class="text-muted small" style="font-size:0.7rem;letter-spacing:0.04em;text-transform:uppercase">⚡ AI Summary</span>'
-      +     '<button id="ai-regen-btn" title="Regenerate" class="btn btn-link p-0 text-muted" style="font-size:0.75rem;line-height:1;opacity:0.6">↻</button>'
+      +     '<span class="text-muted text-xs" style="letter-spacing:0.04em;text-transform:uppercase">⚡ AI Summary</span>'
+      +     '<button id="ai-regen-btn" title="Regenerate" class="btn btn-link p-0 text-muted text-xs" style="line-height:1;opacity:0.6">↻</button>'
       +   '</div>'
       +   '<div id="ai-summary-body" class="small text-secondary" style="line-height:1.55">'
       +     '<span class="text-muted fst-italic">Analysing…</span>'
@@ -1025,8 +1038,8 @@
     histWrap.style.cssText = "border-top:1px solid rgba(128,128,128,0.2)";
 
     const histToggle = document.createElement("span");
-    histToggle.className = "text-muted small";
-    histToggle.style.cssText = "font-size:0.7rem;letter-spacing:0.04em;text-transform:uppercase;cursor:pointer;user-select:none";
+    histToggle.className = "text-muted text-xs";
+    histToggle.style.cssText = "letter-spacing:0.04em;text-transform:uppercase;cursor:pointer;user-select:none";
     histToggle.textContent = "▸ Change History";
     histWrap.appendChild(histToggle);
 

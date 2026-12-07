@@ -111,7 +111,6 @@ async function load() {
   const rows = await res.json();
   const tbody = document.querySelector("#users-table tbody");
   tbody.innerHTML = "";
-  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   rows.forEach(u => {
     const tr = document.createElement("tr");
     const safeUser = window.escapeHtml(u.username);
@@ -122,15 +121,15 @@ async function load() {
           (u.is_active ? "Deactivate" : "Activate") + "</button>" +
         "<button class='btn btn-sm btn-outline-danger' data-act='delete' data-id='" + u.id + "' data-username='" + safeUser + "'>Remove</button>" +
         "</div>"
-      : "<span class='text-muted small'>—</span>";
+      : "<span class='text-muted text-xs'>—</span>";
     tr.innerHTML =
-      "<td>" + u.id + "</td>" +
-      "<td>" + window.escapeHtml(u.username) + (u.id === window._uid ? " <span class='badge bg-info text-dark'>you</span>" : "") + "</td>" +
-      "<td>" + window.escapeHtml(u.email || "—") + "</td>" +
+      "<td class='font-monospace text-xs text-muted'>" + u.id + "</td>" +
+      "<td class='fw-semibold'>" + window.escapeHtml(u.username) + (u.id === window._uid ? " <span class='badge bg-info text-dark'>you</span>" : "") + "</td>" +
+      "<td class='text-xs text-muted'>" + window.escapeHtml(u.email || "—") + "</td>" +
       "<td>" + roleBadge(u.role) + "</td>" +
       "<td>" + (u.is_active ? "<span class='badge bg-success'>active</span>" : "<span class='badge bg-warning text-dark'>inactive</span>") + "</td>" +
-      "<td class='small'>" + (u.last_login_at ? _toUtc(u.last_login_at).toLocaleString() : "never") + "</td>" +
-      "<td>" + actions + "</td>";
+      "<td class='text-xs text-muted'>" + (u.last_login_at ? window.formatDate(u.last_login_at) : "never") + "</td>" +
+      "<td class='text-end'>" + actions + "</td>";
     tbody.appendChild(tr);
   });
 }

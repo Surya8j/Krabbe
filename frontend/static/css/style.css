@@ -721,7 +721,7 @@ body.sidebar-collapsed .sidebar-item[data-label]:hover::after { opacity: 1; }
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.82rem;
+  font-size: var(--text-sm);
   line-height: 1;
   cursor: pointer;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
@@ -753,7 +753,7 @@ body.sidebar-collapsed .sidebar-item[data-label]:hover::after { opacity: 1; }
   background: var(--bg-subtle);
 }
 .dash-stat-group-title {
-  font-size: 0.7rem;
+  font-size: var(--text-xs);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -999,6 +999,38 @@ thead.table-light th, thead.table-light td {
 }
 
 /* ── Shared Intel & GitHub Advisories row tag pills ──────────────────────── */
+.header-stats-strip {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.wl-chevron {
+  font-size: var(--text-xs);
+  transition: transform 0.2s;
+  display: inline-block;
+}
+.wl-tag {
+  font-size: var(--text-xs);
+  margin: 0 4px 4px 0;
+  cursor: pointer;
+}
+.wl-tag-count {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: var(--radius-full);
+  font-size: var(--text-2xs);
+  padding: 1px 5px;
+  margin-left: 2px;
+}
+.wl-remove-btn {
+  background: none;
+  border: none;
+  color: inherit;
+  opacity: 0.65;
+  font-size: var(--text-2xs);
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.wl-remove-btn:hover { opacity: 1; }
 .feed-tag-row {
   margin-top: 4px;
   display: flex;
@@ -1007,7 +1039,7 @@ thead.table-light th, thead.table-light td {
   align-items: center;
 }
 .wl-row-pill {
-  font-size: 0.66rem;
+  font-size: var(--text-2xs);
   background: var(--accent);
   color: var(--accent-fg);
   border: 1px solid var(--accent);
@@ -1019,7 +1051,7 @@ thead.table-light th, thead.table-light td {
   line-height: 1.25;
 }
 .prod-row-pill {
-  font-size: 0.65rem;
+  font-size: var(--text-2xs);
   background: var(--bg-inset);
   color: var(--text-primary);
   border: 1px solid var(--app-border);
@@ -1032,7 +1064,7 @@ thead.table-light th, thead.table-light td {
 }
 .cwe-row-pill {
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: var(--text-2xs);
   background: var(--bg-inset);
   color: var(--text-secondary);
   border: 1px solid var(--app-border);
@@ -1044,7 +1076,7 @@ thead.table-light th, thead.table-light td {
   line-height: 1.25;
 }
 .eco-row-pill {
-  font-size: 0.62rem;
+  font-size: var(--text-2xs);
   background: var(--bg-inset);
   color: var(--text-secondary);
   border: 1px solid var(--app-border);

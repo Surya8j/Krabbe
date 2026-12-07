@@ -6,7 +6,7 @@
   <div>
     <div class="d-flex align-items-center gap-3 flex-wrap">
       <div class="page-header-title">Vulnerabilities</div>
-      <span class="d-flex align-items-center gap-3 font-monospace" id="m-stats" style="font-size:0.78rem">
+      <span class="d-flex align-items-center gap-3 header-stats-strip" id="m-stats">
         <span id="stat-total"    style="color:var(--text-muted)"   title="Total">—</span>
         <span id="stat-critical" style="color:var(--sev-critical)" title="Critical">—</span>
         <span id="stat-high"     style="color:var(--sev-high)"     title="High">—</span>
@@ -229,7 +229,7 @@ function updateClearBtn(v) {
       if (headerLeft) headerLeft.appendChild(chip);
     }
     chip.innerHTML = "Detected on " + escapeHtml(_s.detected_date)
-      + " <button type='button' class='btn-close' style='width:0.9rem;height:0.9rem;font-size:0.85rem' aria-label='Clear date'></button>";
+      + " <button type='button' class='btn-close' style='width:0.9rem;height:0.9rem;font-size:var(--text-xs)' aria-label='Clear date'></button>";
     chip.querySelector("button").addEventListener("click", () => {
       _s.detected_date = "";
       if (location.search.includes("detected_date=")) history.replaceState(null, "", "/matches");

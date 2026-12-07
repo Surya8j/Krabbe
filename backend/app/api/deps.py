@@ -99,12 +99,6 @@ def current_admin(user: User = Depends(current_user)) -> User:
     return user
 
 
-def current_superadmin(user: User = Depends(current_user)) -> User:
-    if user.role != "superadmin":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Superadmin role required")
-    return user
-
-
 import ipaddress
 
 _TRUSTED_PROXY_NETS = (

@@ -83,7 +83,7 @@ let _state = { page: 1, page_size: 50 };
 const _expandedErrors = new Set();
 const _expandedParents = new Set();
 
-function _buildJobRow(r, isChild, _toUtc) {
+function _buildJobRow(r, isChild) {
   const tr = document.createElement("tr");
   if (isChild) {
     tr.className = "job-child-row";
@@ -99,18 +99,18 @@ function _buildJobRow(r, isChild, _toUtc) {
     return td;
   };
 
-  tr.appendChild(cell(r.id, isChild ? "text-muted small ps-3" : ""));
+  tr.appendChild(cell(r.id, isChild ? "font-monospace text-xs text-muted ps-3" : "font-monospace text-xs text-muted"));
 
   const tdJob = document.createElement("td");
   if (isChild) {
-    tdJob.className = "small text-muted";
+    tdJob.className = "font-monospace text-xs text-muted";
     tdJob.textContent = "↳ " + r.job_name;
   } else {
     const kids = Array.isArray(r.children) ? r.children : [];
     if (kids.length > 0) {
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
-      toggleBtn.className = "btn btn-link btn-sm p-0 me-1 text-decoration-none";
+      toggleBtn.className = "btn btn-link btn-sm p-0 me-1 text-decoration-none font-monospace text-xs fw-semibold";
       const isOpen = _expandedParents.has(r.id);
       toggleBtn.textContent = (isOpen ? "▾ " : "▸ ") + r.job_name;
       const stepBadge = document.createElement("span");
@@ -124,6 +124,7 @@ function _buildJobRow(r, isChild, _toUtc) {
       tdJob.appendChild(toggleBtn);
       tdJob.appendChild(stepBadge);
     } else {
+      tdJob.className = "font-monospace text-xs";
       tdJob.textContent = r.job_name;
       if (r.parent_run_id) {
         const pBadge = document.createElement("span");
@@ -135,7 +136,7 @@ function _buildJobRow(r, isChild, _toUtc) {
   }
   tr.appendChild(tdJob);
 
-  tr.appendChild(cell(r.triggered_by || "schedule", isChild ? "small text-muted" : ""));
+  tr.appendChild(cell(r.triggered_by || "schedule", "text-xs text-muted"));
 
   const tdStatus = document.createElement("td");
   const badge = document.createElement("span");
@@ -154,10 +155,10 @@ function _buildJobRow(r, isChild, _toUtc) {
   tdStatus.appendChild(badge);
   tr.appendChild(tdStatus);
 
-  tr.appendChild(cell(r.started_at ? _toUtc(r.started_at).toLocaleString() : "—", "small"));
-  tr.appendChild(cell(r.completed_at ? _toUtc(r.completed_at).toLocaleString() : "—", "small"));
+  tr.appendChild(cell(window.formatDate(r.started_at), "text-xs text-muted"));
+  tr.appendChild(cell(window.formatDate(r.completed_at), "text-xs text-muted"));
 
-  const tdItems = cell(r.items_processed ?? "—", "small");
+  const tdItems = cell(r.items_processed ?? "—", "font-monospace text-xs");
   if (hasFailed) {
     const fs = document.createElement("span");
     fs.className = "text-danger small";
@@ -218,11 +219,10 @@ async function load() {
   document.getElementById("jobs-last-refresh").textContent = new Date().toLocaleTimeString();
   const tbody = document.querySelector("#jobs-table tbody");
   tbody.innerHTML = "";
-  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   data.items.forEach(r => {
-    tbody.appendChild(_buildJobRow(r, false, _toUtc));
+    tbody.appendChild(_buildJobRow(r, false));
     if (Array.isArray(r.children) && r.children.length > 0 && _expandedParents.has(r.id)) {
-      r.children.forEach(child => tbody.appendChild(_buildJobRow(child, true, _toUtc)));
+      r.children.forEach(child => tbody.appendChild(_buildJobRow(child, true)));
     }
   });
 

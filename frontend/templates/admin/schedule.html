@@ -20,7 +20,6 @@ async function load() {
   const rows = await res.json();
   const wrap = document.getElementById("schedule-list");
   wrap.innerHTML = "";
-  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   rows.forEach(r => {
     const card = document.createElement("div");
     card.className = "card mb-3";
@@ -33,7 +32,7 @@ async function load() {
     card.innerHTML =
       "<div class='card-body'>" +
       "<div class='d-flex justify-content-between align-items-start'>" +
-      "<div class='fw-semibold mb-3' style='font-size:var(--text-md)'>" + safeName + "</div>" +
+      "<div class='fw-semibold mb-3 font-monospace' style='font-size:var(--text-md)'>" + safeName + "</div>" +
       "<button class='btn btn-sm btn-primary run-now' data-name='" + safeName + "'>Run Now</button>" +
       "</div>" +
       "<form data-name='" + safeName + "' class='row g-2 align-items-end'>" +
@@ -57,7 +56,7 @@ async function load() {
         "<button type='button' class='btn btn-sm btn-primary save-sched'>Save</button></div>" +
       "</form>" +
       "<div class='text-xs text-muted mt-2'>Last modified by " + safeModBy +
-        " · " + (r.last_modified_at ? _toUtc(r.last_modified_at).toLocaleString() : "—") + "</div>" +
+        " · " + window.formatDate(r.last_modified_at) + "</div>" +
       "</div>";
     wrap.appendChild(card);
     const form = card.querySelector("form");

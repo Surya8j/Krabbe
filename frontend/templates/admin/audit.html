@@ -50,7 +50,7 @@
       <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
     </div>
     <div class="modal-body p-2">
-      <pre id="audit-detail-pre" class="mb-0" style="max-height:60vh;overflow:auto;font-size:0.8rem;white-space:pre-wrap;word-break:break-all"></pre>
+      <pre id="audit-detail-pre" class="mb-0 font-monospace text-xs" style="max-height:60vh;overflow:auto;white-space:pre-wrap;word-break:break-all"></pre>
     </div>
     <div class="modal-footer py-2">
       <button type="button" class="btn btn-sm btn-outline-secondary" id="audit-detail-copy-btn">Copy</button>
@@ -73,29 +73,28 @@ async function load() {
   const data = await res.json();
   const tbody = document.querySelector("#audit-table tbody");
   tbody.replaceChildren();
-  const _toUtc = iso => window.parseUtc ? window.parseUtc(iso) : new Date(iso);
   data.items.forEach(row => {
     const tr = document.createElement("tr");
 
-    const tdWhen = document.createElement("td"); tdWhen.className = "small";
-    tdWhen.textContent = row.created_at ? _toUtc(row.created_at).toLocaleString() : "—";
+    const tdWhen = document.createElement("td"); tdWhen.className = "text-xs text-muted";
+    tdWhen.textContent = window.formatDate(row.created_at);
     tr.appendChild(tdWhen);
 
-    const tdActor = document.createElement("td");
+    const tdActor = document.createElement("td"); tdActor.className = "fw-semibold";
     tdActor.textContent = row.actor_username || "—";
     tr.appendChild(tdActor);
 
     const tdAction = document.createElement("td");
-    const code = document.createElement("code"); code.className = "small";
+    const code = document.createElement("code"); code.className = "text-xs";
     code.textContent = row.action;
     tdAction.appendChild(code);
     tr.appendChild(tdAction);
 
-    const tdRes = document.createElement("td"); tdRes.className = "small";
+    const tdRes = document.createElement("td"); tdRes.className = "text-xs text-muted";
     tdRes.textContent = (row.resource_type || "") + (row.resource_id ? "/" + row.resource_id : "");
     tr.appendChild(tdRes);
 
-    const tdIp = document.createElement("td"); tdIp.className = "small";
+    const tdIp = document.createElement("td"); tdIp.className = "font-monospace text-xs text-muted";
     tdIp.textContent = row.ip_address || "—";
     tr.appendChild(tdIp);
 

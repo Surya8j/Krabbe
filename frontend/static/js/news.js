@@ -17,34 +17,6 @@ window._ignored = _ignored;
 const PREF_KEY = () => "u" + window._uid + "_intel_prefs";
 const escHtml = window.escapeHtml || (s => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"));
 
-function _relTime(iso) {
-  if (!iso) return "—";
-  const d = window.parseUtc(iso);
-  if (!d || isNaN(d)) return iso;
-  const sec = Math.floor((Date.now() - d) / 1000);
-  if (sec < 60) return "just now";
-  if (sec < 3600) return Math.floor(sec / 60) + "m ago";
-  if (sec < 86400) return Math.floor(sec / 3600) + "h ago";
-  if (sec < 86400 * 30) return Math.floor(sec / 86400) + "d ago";
-  return d.toLocaleDateString();
-}
-
-function _fmtDate(iso) {
-  if (!iso) return "";
-  const d = window.parseUtc(iso);
-  if (!d || isNaN(d)) return iso;
-  return d.toISOString().slice(0, 10);
-}
-
-function _sevBadge(sev, score) {
-  const span = document.createElement("span");
-  const s = (sev || "UNKNOWN").toUpperCase();
-  span.className = "badge severity-" + s;
-  const name = s.charAt(0) + s.slice(1).toLowerCase();
-  span.textContent = score != null ? name + " " + score : name;
-  return span;
-}
-
 function _showSkeletonTable(tbody, rows = 10) {
   const frag = document.createDocumentFragment();
   for (let i = 0; i < rows; i++) {
@@ -102,8 +74,6 @@ function renderWatchlistTags() {
   _watchlist.forEach((entry) => {
     const pill = document.createElement("span");
     pill.className = "badge bg-primary wl-tag d-inline-flex align-items-center gap-1 py-1 px-2";
-    pill.style.fontSize = "0.8rem";
-    pill.style.margin = "0 4px 4px 0";
     pill.dataset.id = entry.id || "";
 
     const count = entry.fetched_count !== undefined
@@ -113,15 +83,14 @@ function renderWatchlistTags() {
       ? count + (count === 1 ? ' matching CVE' : ' matching CVEs')
       : 'pending scan';
 
-    pill.style.cursor = "pointer";
     pill.title = escHtml(entry.keyword) + ' · ' + fetchedInfo + '\nClick to filter';
     const countBadge = count !== null && count > 0
-      ? '<span style="background:rgba(255,255,255,0.25);border-radius:8px;font-size:0.7em;padding:1px 5px;margin-left:2px">' + count + '</span>'
+      ? '<span class="wl-tag-count">' + count + '</span>'
       : '';
     pill.innerHTML =
       escHtml(entry.keyword) +
       countBadge +
-      '<button type="button" class="wl-remove-btn ms-1" style="background:none;border:none;color:rgba(255,255,255,0.6);font-size:0.8em;line-height:1;padding:0 2px;cursor:pointer" aria-label="Remove">✕</button>';
+      '<button type="button" class="wl-remove-btn ms-1" aria-label="Remove">✕</button>';
 
     pill.querySelector(".wl-remove-btn").addEventListener("click", (e) => {
       e.stopPropagation();
@@ -604,7 +573,7 @@ function _renderTable(items, tbody) {
 
     // 3. Severity
     const tdSev = document.createElement("td");
-    tdSev.appendChild(_sevBadge(item.severity, item.cvss_v3_score));
+    tdSev.appendChild(window.severityScoreBadgeNode(item.severity, item.cvss_v3_score));
     tr.appendChild(tdSev);
 
     // 4. Access (Attacker × creds)
@@ -734,9 +703,9 @@ function _renderTable(items, tbody) {
     const tdPub = document.createElement("td");
     tdPub.dataset.col = "published";
     tdPub.className = "text-xs text-muted";
-    tdPub.textContent = _relTime(item.published_date);
+    tdPub.textContent = window.formatRelativeTime(item.published_date);
     if (item.published_date) {
-      tdPub.title = _fmtDate(item.published_date);
+      tdPub.title = window.formatIsoDate(item.published_date);
     }
     tr.appendChild(tdPub);
 
