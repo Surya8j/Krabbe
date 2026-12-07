@@ -192,6 +192,45 @@ body.sidebar-collapsed #main-wrap { margin-left: var(--sidebar-w-collapsed); }
 }
 body.sidebar-collapsed .sidebar-brand { opacity: 0; pointer-events: none; }
 
+/* ── Interactive particle-dash signature (login & sidebar brand) ────────── */
+.krabbe-signature {
+  position: relative;
+  display: block;
+  user-select: none;
+  line-height: 1;
+}
+.krabbe-signature .footer-signature-mark {
+  display: block;
+  width: 100%;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+.krabbe-signature-login {
+  width: 240px;
+  height: 48px;
+  margin: 0 auto 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.krabbe-signature-login .footer-signature-mark {
+  font-size: 1.5rem;
+  text-align: center;
+}
+.krabbe-signature-sidebar {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.krabbe-signature-sidebar .footer-signature-mark {
+  font-size: var(--text-md);
+  text-align: left;
+}
+
 .sidebar-nav {
   flex: 1;
   overflow-y: auto;

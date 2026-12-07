@@ -1627,4 +1627,659 @@
     });
   })();
 
+  // ── Interactive particle-dash wordmark signature (Login & Sidebar Brand) ──
+  window.mountSignature = function mountSignature(container, options = {}) {
+    if (!container || typeof ResizeObserver === "undefined") {
+      return () => {};
+    }
+
+    let markEl = container.querySelector(".footer-signature-mark");
+    if (!markEl) {
+      markEl = document.createElement("span");
+      markEl.className = "footer-signature-mark";
+      markEl.style.display = "block";
+      markEl.style.width = "100%";
+      container.appendChild(markEl);
+    }
+
+    const alphaSteps = 12;
+    let colorPalette = [];
+    const resolvePalette = () => {
+      const isDark =
+        (document.documentElement.getAttribute("data-theme") ||
+          document.documentElement.getAttribute("data-bs-theme") ||
+          "light") === "dark";
+      const baseColor = options.baseColor || (isDark ? [245, 245, 247] : [29, 29, 31]);
+      const activeColor = options.activeColor || (isDark ? [255, 69, 58] : [255, 59, 48]);
+      colorPalette = [0, 0.45, 0.75, 1].map((t) => {
+        const rgb = baseColor.map((c, idx) => Math.round(c + (activeColor[idx] - c) * t));
+        return `rgb(${rgb[0]} ${rgb[1]} ${rgb[2]})`;
+      });
+    };
+    resolvePalette();
+
+    const textStr =
+      options.text !== undefined
+        ? options.text
+        : (container.dataset.signatureText || markEl.textContent || "KRABBE").trim().toUpperCase();
+    const align = options.align || container.dataset.signatureAlign || "center";
+    const [vbWidth, vbHeight] = options.viewBox || (align === "left" ? [760, 170] : [920, 190]);
+    const svgSrc = options.src || "";
+    const eventTarget =
+      options.events ||
+      container.closest("#login-hero") ||
+      container.closest("#sidebar-header") ||
+      container.closest("footer") ||
+      container;
+
+    const prefersReducedMotion = () =>
+      window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+    const isMotionAllowed = () =>
+      document.documentElement.dataset.motion !== "off" &&
+      !(prefersReducedMotion() && prefersReducedMotion().matches);
+
+    let cachedPathsPromise = null;
+
+    function loadWordmarkPaths(src) {
+      if (textStr) {
+        return Promise.resolve([]);
+      }
+      if (cachedPathsPromise) return cachedPathsPromise;
+
+      const parsePaths = (svgText) => {
+        const parsed = [...svgText.matchAll(/\sd="([^"]+)"/g)].map(
+          (m) => new Path2D(m[1])
+        );
+        if (!parsed.length) throw new Error("wordmark has no paths");
+        return parsed;
+      };
+
+      if (src.trim().startsWith("<")) {
+        try {
+          cachedPathsPromise = Promise.resolve(parsePaths(src));
+        } catch (err) {
+          cachedPathsPromise = null;
+          return Promise.reject(err);
+        }
+        return cachedPathsPromise;
+      }
+
+      cachedPathsPromise = fetch(src, { credentials: "same-origin" })
+        .then((res) => {
+          if (!res.ok) throw new Error(`wordmark ${res.status}`);
+          return res.text();
+        })
+        .then(parsePaths)
+        .catch((err) => {
+          cachedPathsPromise = null;
+          throw err;
+        });
+
+      return cachedPathsPromise;
+    }
+
+    function buildDashGrid(paths, width, height) {
+      const isCompact = height < 90;
+      const isPhone = width < 600;
+      const sampleScale = isCompact ? 2 : 1;
+      const sWidth = Math.max(1, Math.round(width * sampleScale));
+      const sHeight = Math.max(1, Math.round(height * sampleScale));
+      const rowStep = isCompact ? 3 : isPhone ? 3 : 4;
+      const lowSpec =
+        (navigator.hardwareConcurrency || 8) <= 4 ||
+        (navigator.deviceMemory || 8) <= 4;
+      const maxDashes = Math.round(
+        (isPhone ? 1800 : width < 1000 ? 3600 : 7000) * (lowSpec ? 0.6 : 1)
+      );
+
+      const offscreen = document.createElement("canvas");
+      offscreen.width = sWidth;
+      offscreen.height = sHeight;
+      const octx = offscreen.getContext("2d", { willReadFrequently: true });
+      if (!octx) throw new Error("no 2d context");
+
+      octx.scale(sWidth / vbWidth, sHeight / vbHeight);
+      octx.fillStyle = "#fff";
+
+      if (textStr) {
+        octx.font =
+          options.font ||
+          `900 ${Math.round(vbHeight * (align === "left" ? 0.8 : 0.78))}px "IBM Plex Sans", system-ui, sans-serif`;
+        octx.textAlign = align === "left" ? "left" : "center";
+        octx.textBaseline = "middle";
+        const xPos = align === "left" ? 4 : vbWidth / 2;
+        octx.fillText(textStr, xPos, vbHeight * 0.52);
+      } else {
+        for (const path of paths) {
+          octx.fill(path, "evenodd");
+        }
+      }
+
+      const imgData = octx.getImageData(0, 0, sWidth, sHeight).data;
+      const sampleAlpha = (x, y) =>
+        x < 0 || y < 0 || x >= sWidth || y >= sHeight
+          ? 0
+          : imgData[(y * sWidth + x) * 4 + 3] / 255;
+
+      const verticalFade = (y) => {
+        const ratio = y / sHeight;
+        if (isCompact) {
+          return ratio < 0.65 ? 1 : Math.max(0.55, 1 - (ratio - 0.65) * 1.1);
+        }
+        return ratio < 0.2 ? 1 : Math.max(0, 1 - (ratio - 0.2) / 0.8);
+      };
+
+      let colStep = isCompact ? 3 : isPhone ? 3 : 4;
+      for (;;) {
+        const hx = [];
+        const hy = [];
+        const base = [];
+        for (let y = 0; y < sHeight; y += rowStep) {
+          const vFade = verticalFade(y + 0.5);
+          if (vFade < 0.04) break;
+          for (let x = 0; x < sWidth; x += colStep) {
+            const alpha =
+              Math.max(
+                sampleAlpha(x, y),
+                sampleAlpha(x + 1, y),
+                sampleAlpha(x + (colStep >> 1), y)
+              ) * vFade;
+            if (alpha >= 0.06) {
+              hx.push(x / sampleScale);
+              hy.push(y / sampleScale);
+              base.push(alpha);
+            }
+          }
+        }
+        if (hx.length <= maxDashes || colStep >= 10) {
+          return {
+            hx: Float32Array.from(hx),
+            hy: Float32Array.from(hy),
+            base: Float32Array.from(base),
+            dash: isCompact
+              ? Math.max(1.25, (colStep - 1) / sampleScale)
+              : Math.max(2, colStep - (isPhone ? 1 : 1.5)),
+            row: rowStep / sampleScale,
+            phone: isPhone,
+            compact: isCompact,
+          };
+        }
+        colStep += 1;
+      }
+    }
+
+    const minFrameInterval =
+      document.documentElement.dataset.renderEngine === "gecko" ||
+      /Firefox\//.test(navigator.userAgent)
+        ? 30
+        : 0;
+    const renderEngine = document.documentElement.dataset.renderEngine;
+    const ua = navigator.userAgent;
+    const isWebKit = renderEngine
+      ? renderEngine === "webkit"
+      : /AppleWebKit\//.test(ua) &&
+        (/(?:iPhone|iPad|iPod)/.test(ua) ||
+          !/(?:Chrome|Chromium|CriOS|Edg|OPR)\//.test(ua));
+
+    let canvas = null;
+    let ctx = null;
+    let paths = null;
+    let grid = null;
+    let dashCount = 0;
+    let offsetX, offsetY, velX, velY, heat, wakeTime, bucketIndex;
+
+    const bucketCounts = new Int32Array(4 * alphaSteps);
+    const bucketOffsets = new Int32Array(4 * alphaSteps);
+
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
+    let motionEnabled = false;
+    let isIntersecting = false;
+    let isBuilt = false;
+    let isRevealed = false;
+    let rafId = 0;
+    let lastFrameTime = 0;
+    let elapsed = 0;
+    let isDestroyed = false;
+    let canvasRect = null;
+    let sortedIndices = null;
+
+    const pointer = { x: 0, y: 0, cx: 0, cy: 0, on: false };
+    const shockwaves = [];
+
+    const setRunningAttr = (running) => {
+      const val = String(running);
+      if (container.dataset.signatureRunning !== val) {
+        container.dataset.signatureRunning = val;
+      }
+    };
+
+    const ensureCanvas = () => {
+      if (canvas) return true;
+      canvas = document.createElement("canvas");
+      canvas.setAttribute("aria-hidden", "true");
+      canvas.className = "footer-signature-field";
+      Object.assign(canvas.style, {
+        position: "absolute",
+        left: "0",
+        top: "50%",
+        transform: "translateY(-50%)",
+        width: "100%",
+        pointerEvents: "none",
+        opacity: "0",
+      });
+      ctx = canvas.getContext("2d", { alpha: true });
+      if (!ctx) {
+        canvas = null;
+        return false;
+      }
+      if (getComputedStyle(container).position === "static") {
+        container.style.position = "relative";
+      }
+      container.appendChild(canvas);
+      return true;
+    };
+
+    const fallbackStatic = () => {
+      markEl.style.transition = "";
+      markEl.style.opacity = "";
+      if (canvas) {
+        canvas.remove();
+        canvas = null;
+        ctx = null;
+      }
+      isBuilt = false;
+      container.dataset.signature = "static";
+    };
+
+    const rebuild = () => {
+      const w = Math.round(markEl.clientWidth || container.clientWidth);
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      if (!w || !paths || !canvas) return;
+      if (isBuilt && w === width && ratio === dpr) return;
+
+      width = w;
+      height = Math.max(24, Math.round((width * vbHeight) / vbWidth));
+      dpr = ratio;
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.height = `${height}px`;
+
+      grid = buildDashGrid(paths, width, height);
+      dashCount = grid.hx.length;
+      offsetX = new Float32Array(dashCount);
+      offsetY = new Float32Array(dashCount);
+      velX = new Float32Array(dashCount);
+      velY = new Float32Array(dashCount);
+      heat = new Float32Array(dashCount);
+      wakeTime = new Float32Array(dashCount);
+      bucketIndex = new Int32Array(dashCount);
+
+      if (!isRevealed) {
+        for (let i = 0; i < dashCount; i++) {
+          const rx = Math.random() + Math.random() + Math.random() - 1.5;
+          const ry = Math.random() + Math.random() + Math.random() - 1.5;
+          offsetX[i] = rx * width * 0.18;
+          offsetY[i] = ry * height * 0.9;
+          wakeTime[i] = (grid.hx[i] / width) * 650 + Math.random() * 320;
+        }
+      }
+
+      isBuilt = true;
+      container.dataset.signature = "live";
+      container.dataset.signatureDashes = String(dashCount);
+      renderFrame(elapsed);
+    };
+
+    const stepPhysics = (dt) => {
+      const timeScale = Math.min(3, dt / 16.667);
+      const { hx, hy } = grid;
+      const damping = 0.19;
+      const repelRadius = grid.compact ? 42 : grid.phone ? 64 : 96;
+      const repelStrength = grid.compact ? 1.15 : grid.phone ? 1.4 : 1.8;
+      const px = pointer.x;
+      const py = pointer.y;
+      const pointerActive = pointer.on;
+      const coolRate = Math.pow(0.93, timeScale);
+      let activeParticles = 0;
+
+      for (let i = 0; i < dashCount; i++) {
+        if (elapsed < wakeTime[i]) continue;
+
+        let ax = -0.018 * offsetX[i] - damping * velX[i];
+        let ay = -0.018 * offsetY[i] - damping * velY[i];
+        const curX = hx[i] + offsetX[i];
+        const curY = hy[i] + offsetY[i];
+
+        if (pointerActive) {
+          const dx = curX - px;
+          const dy = curY - py;
+          if (dx < repelRadius && dx > -repelRadius && dy < repelRadius && dy > -repelRadius) {
+            const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+            if (dist < repelRadius) {
+              const falloff = 1 - dist / repelRadius;
+              const force = falloff * falloff * repelStrength;
+              ax += (dx / dist) * force;
+              ay += (dy / dist) * force * 0.8;
+              if (falloff > heat[i]) heat[i] = falloff;
+            }
+          }
+        }
+
+        for (let s = 0; s < shockwaves.length; s++) {
+          const sw = shockwaves[s];
+          const dx = curX - sw.x;
+          const dy = curY - sw.y;
+          const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+          const ringDist = Math.abs(dist - sw.r);
+          if (ringDist < 22) {
+            const impulse = (1 - ringDist / 22) * sw.power;
+            ax += (dx / dist) * impulse * 1.6;
+            ay += (dy / dist) * impulse * 1.1;
+            if (impulse > heat[i]) heat[i] = Math.min(1, impulse);
+          }
+        }
+
+        velX[i] += ax * timeScale;
+        velY[i] += ay * timeScale;
+        offsetX[i] += velX[i] * timeScale;
+        offsetY[i] += velY[i] * timeScale;
+        heat[i] *= coolRate;
+
+        if (
+          velX[i] > 0.02 ||
+          velX[i] < -0.02 ||
+          velY[i] > 0.02 ||
+          velY[i] < -0.02 ||
+          heat[i] > 0.02
+        ) {
+          activeParticles++;
+        }
+      }
+      return activeParticles;
+    };
+
+    function getSortedBuffer(size) {
+      if (!sortedIndices || sortedIndices.length < size) {
+        sortedIndices = new Int32Array(size);
+      }
+      return sortedIndices;
+    }
+
+    function renderFrame(time) {
+      if (!ctx || !grid) return;
+      const { hx, hy, base, dash, row, compact } = grid;
+      const bobAmplitude = row * (compact ? 0.16 : 0.22);
+      const baseScale = compact ? 0.86 : 0.62;
+
+      bucketCounts.fill(0);
+      for (let i = 0; i < dashCount; i++) {
+        let brightness;
+        if (!isRevealed || time < wakeTime[i]) {
+          brightness = base[i] * 0.1;
+        } else {
+          const introProgress = Math.min(1, (time - wakeTime[i]) / 460);
+          const shimmer =
+            0.84 + 0.16 * Math.sin(hx[i] * 0.02 - time * 0.0014 + hy[i] * 0.05);
+          brightness =
+            base[i] * (0.1 + 0.9 * introProgress) * shimmer * baseScale +
+            heat[i] * 0.5;
+        }
+        const h = heat[i];
+        const colorIdx = h > 0.62 ? 3 : h > 0.34 ? 2 : h > 0.12 ? 1 : 0;
+        const alphaIdx = Math.min(alphaSteps - 1, (brightness * alphaSteps) | 0);
+        bucketIndex[i] = colorIdx * alphaSteps + alphaIdx;
+        bucketCounts[bucketIndex[i]]++;
+      }
+
+      let runningOffset = 0;
+      for (let b = 0; b < bucketCounts.length; b++) {
+        bucketOffsets[b] = runningOffset;
+        runningOffset += bucketCounts[b];
+      }
+
+      const order = getSortedBuffer(dashCount);
+      for (let i = 0; i < dashCount; i++) {
+        order[bucketOffsets[bucketIndex[i]]++] = i;
+      }
+
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      const dashW = Math.max(1, Math.round(dash * dpr));
+      const dashH = Math.max(1, Math.round(dpr));
+      let startIdx = 0;
+
+      for (let b = 0; b < bucketCounts.length; b++) {
+        const count = bucketCounts[b];
+        if (!count) continue;
+        const alphaIdx = b % alphaSteps;
+        const endIdx = startIdx + count;
+        if (alphaIdx > 0) {
+          ctx.globalAlpha = (alphaIdx + 0.5) / alphaSteps;
+          ctx.fillStyle = colorPalette[(b / alphaSteps) | 0];
+          if (!isWebKit) ctx.beginPath();
+          for (let k = startIdx; k < endIdx; k++) {
+            const idx = order[k];
+            let y = hy[idx] + offsetY[idx];
+            if (isRevealed) {
+              y +=
+                bobAmplitude *
+                Math.sin(hx[idx] * 0.017 + hy[idx] * 0.004 - time * 0.0017);
+            }
+            const xPx = Math.round((hx[idx] + offsetX[idx]) * dpr);
+            const yPx = Math.round(y * dpr);
+            if (isWebKit) {
+              ctx.fillRect(xPx, yPx, dashW, dashH);
+            } else {
+              ctx.rect(xPx, yPx, dashW, dashH);
+            }
+          }
+          if (!isWebKit) ctx.fill();
+        }
+        startIdx = endIdx;
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    const tick = (now) => {
+      rafId = 0;
+      if (!motionEnabled || !isIntersecting || document.hidden || !isBuilt) {
+        setRunningAttr(false);
+        lastFrameTime = 0;
+        return;
+      }
+      if (lastFrameTime && now - lastFrameTime < minFrameInterval) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = lastFrameTime ? Math.min(64, now - lastFrameTime) : 16;
+      lastFrameTime = now;
+      if (isRevealed) elapsed += dt;
+
+      if (pointer.on || shockwaves.length) {
+        canvasRect = canvas.getBoundingClientRect();
+      }
+      if (pointer.on && canvasRect) {
+        pointer.x = pointer.cx - canvasRect.left;
+        pointer.y = pointer.cy - canvasRect.top;
+      }
+
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        const sw = shockwaves[i];
+        sw.age += dt;
+        sw.r = sw.age * 0.55;
+        sw.power = Math.max(0, 1 - sw.age / 1100);
+        if (!sw.power) shockwaves.splice(i, 1);
+      }
+
+      if (isRevealed) stepPhysics(dt);
+      renderFrame(elapsed);
+      setRunningAttr(true);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const startLoop = () => {
+      if (motionEnabled && isIntersecting && isBuilt && !rafId && !document.hidden) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const stopLoop = () => {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+      lastFrameTime = 0;
+      setRunningAttr(false);
+    };
+
+    const reveal = () => {
+      if (isRevealed || !isBuilt) return;
+      isRevealed = true;
+      elapsed = 0;
+      canvas.style.transition = "opacity 360ms ease-out";
+      canvas.style.opacity = "1";
+      markEl.style.transition = "opacity 520ms ease-out";
+      markEl.style.opacity = "0";
+      startLoop();
+    };
+
+    const onPointerMove = (evt) => {
+      const pt = (evt.touches && evt.touches[0]) || evt;
+      if (pt.clientX != null) {
+        pointer.cx = pt.clientX;
+        pointer.cy = pt.clientY;
+        pointer.on = true;
+        startLoop();
+      }
+    };
+
+    const onPointerDown = (evt) => {
+      onPointerMove(evt);
+      if (!isRevealed || !canvas) return;
+      const pt = (evt.touches && evt.touches[0]) || evt;
+      const rect = canvas.getBoundingClientRect();
+      const x = pt.clientX - rect.left;
+      const y = pt.clientY - rect.top;
+      if (x < -40 || x > rect.width + 40 || y < -40 || y > rect.height + 40) return;
+      if (shockwaves.length > 2) shockwaves.shift();
+      shockwaves.push({ x, y, r: 0, age: 0, power: 1 });
+      startLoop();
+    };
+
+    const onPointerLeave = (evt) => {
+      if (!(evt.type === "pointerleave" && evt.pointerType === "touch")) {
+        pointer.on = false;
+      }
+    };
+
+    const onTouchEnd = () => {
+      pointer.on = false;
+    };
+
+    let listenersAttached = false;
+    const toggleListeners = (attach) => {
+      if (attach === listenersAttached) return;
+      listenersAttached = attach;
+      const method = attach ? "addEventListener" : "removeEventListener";
+      const opts = { passive: true };
+      eventTarget[method]("pointermove", onPointerMove, opts);
+      eventTarget[method]("pointerdown", onPointerDown, opts);
+      eventTarget[method]("pointerleave", onPointerLeave, opts);
+      eventTarget[method]("touchmove", onPointerMove, opts);
+      eventTarget[method]("touchend", onTouchEnd, opts);
+      eventTarget[method]("touchcancel", onTouchEnd, opts);
+    };
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (motionEnabled) {
+        rebuild();
+        startLoop();
+      }
+    });
+
+    const intersectionObserver = new IntersectionObserver(
+      ([entry]) => {
+        isIntersecting = entry.isIntersecting;
+        if (isIntersecting && entry.intersectionRatio >= 0.3) {
+          reveal();
+        }
+        if (isIntersecting) startLoop();
+        else stopLoop();
+      },
+      { threshold: [0, 0.3, 0.6] }
+    );
+
+    const onVisibilityChange = () => {
+      if (document.hidden) stopLoop();
+      else startLoop();
+    };
+
+    const init = async () => {
+      try {
+        paths = await loadWordmarkPaths(svgSrc);
+        if (isDestroyed || !motionEnabled) return;
+        if (!ensureCanvas()) throw new Error("no canvas");
+        rebuild();
+        if (!isBuilt) throw new Error("signature not built");
+        resizeObserver.observe(container);
+        intersectionObserver.observe(container);
+        toggleListeners(true);
+      } catch {
+        fallbackStatic();
+      }
+    };
+
+    const checkMotionAndTheme = () => {
+      resolvePalette();
+      const allowed = isMotionAllowed();
+      if (allowed !== motionEnabled) {
+        motionEnabled = allowed;
+        if (motionEnabled) {
+          init();
+        } else {
+          stopLoop();
+          toggleListeners(false);
+          resizeObserver.disconnect();
+          intersectionObserver.disconnect();
+          isRevealed = false;
+          fallbackStatic();
+        }
+      } else if (motionEnabled && isBuilt) {
+        renderFrame(elapsed);
+      }
+    };
+
+    const mutationObserver = new MutationObserver(checkMotionAndTheme);
+    mutationObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-motion", "data-theme", "data-bs-theme"],
+    });
+
+    const mql = prefersReducedMotion();
+    if (mql && mql.addEventListener) mql.addEventListener("change", checkMotionAndTheme);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    container.dataset.signature = "static";
+    checkMotionAndTheme();
+
+    return () => {
+      isDestroyed = true;
+      motionEnabled = false;
+      stopLoop();
+      toggleListeners(false);
+      resizeObserver.disconnect();
+      intersectionObserver.disconnect();
+      mutationObserver.disconnect();
+      if (mql && mql.removeEventListener) mql.removeEventListener("change", checkMotionAndTheme);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      fallbackStatic();
+    };
+  };
+
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll(".krabbe-signature").forEach(function (el) {
+      window.mountSignature(el);
+    });
+  });
+
 })();

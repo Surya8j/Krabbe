@@ -21,9 +21,11 @@
 {% if user %}
 <!-- ── Sidebar ─────────────────────────────────────────────────────────── -->
 <div id="sidebar">
-  <div class="sidebar-header">
+  <div class="sidebar-header" id="sidebar-header">
     <img src="{{ app_logo }}" alt="" class="sidebar-logo" id="sidebar-logo-img">
-    <span class="sidebar-brand">{{ app_name }}</span>
+    <span class="sidebar-brand krabbe-signature krabbe-signature-sidebar" id="sidebar-brand-sig" data-signature-text="{{ app_name }}" data-signature-align="left">
+      <span class="footer-signature-mark">{{ app_name }}</span>
+    </span>
   </div>
 
   <nav class="sidebar-nav">

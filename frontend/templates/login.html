@@ -2,9 +2,11 @@
 {% block title %}Sign in &middot; {{ app_name }}{% endblock %}
 {% block content %}
 <div style="width:100%;max-width:340px;margin:0 auto">
-  <div class="text-center mb-4">
-    <img src="{{ app_logo }}" alt="logo" style="height:80px;width:auto;max-width:220px;margin-bottom:16px;opacity:0.9;object-fit:contain;">
-    <div style="font-size:var(--text-md);font-weight:600;color:var(--text-primary);margin-bottom:4px">{{ app_name }}</div>
+  <div class="text-center mb-4" id="login-hero">
+    <img src="{{ app_logo }}" alt="logo" style="height:80px;width:auto;max-width:220px;margin-bottom:12px;opacity:0.9;object-fit:contain;">
+    <div class="krabbe-signature krabbe-signature-login" id="login-brand-sig" data-signature-text="{{ app_name }}" data-signature-align="center">
+      <span class="footer-signature-mark">{{ app_name }}</span>
+    </div>
     <div class="text-muted text-xs">CVE threat intelligence platform</div>
   </div>
   <div class="card">
