@@ -106,8 +106,12 @@ function renderWatchlistTags() {
     pill.style.margin = "0 4px 4px 0";
     pill.dataset.id = entry.id || "";
 
-    const count = entry.last_fetched_at ? (entry.fetched_count || 0) : null;
-    const fetchedInfo = entry.last_fetched_at ? count + ' new last scan' : 'pending scan';
+    const count = entry.fetched_count !== undefined
+      ? (entry.fetched_count || 0)
+      : (entry.last_fetched_at ? 0 : null);
+    const fetchedInfo = count !== null
+      ? count + (count === 1 ? ' matching CVE' : ' matching CVEs')
+      : 'pending scan';
 
     pill.style.cursor = "pointer";
     pill.title = escHtml(entry.keyword) + ' · ' + fetchedInfo + '\nClick to filter';

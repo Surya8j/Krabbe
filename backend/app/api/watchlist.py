@@ -14,6 +14,7 @@ from app.api.deps import current_user, request_context, verify_csrf
 from app.database import get_db
 from app.models import User
 from app.models.cve import CVECache
+from app.models.ghsa import GHSAAffected, GHSACache
 from app.models.watchlist import UserIgnoredCVE, UserWatchlistKeyword
 from app.services.audit_service import write_audit
 
@@ -26,6 +27,7 @@ class KeywordOut(BaseModel):
     created_at: datetime
     last_fetched_at: Optional[datetime]
     fetched_count: int
+    ghsa_count: int = 0
     added_by: Optional[str] = None
 
     class Config:
@@ -56,6 +58,7 @@ def list_keywords(
 
     ignored_sub = ignored_cves_subquery(user, db)
     columns = []
+    ghsa_columns = []
     for idx, (kw, _) in enumerate(rows):
         pat = f"%{like_escape(kw.keyword)}%"
         columns.append(
@@ -72,6 +75,28 @@ def list_keywords(
                 )
             ).label(f"k_{idx}")
         )
+        pkg_sub = (
+            db.query(GHSAAffected.ghsa_id)
+            .filter(GHSAAffected.package_name.ilike(pat, escape="\\"))
+        )
+        ghsa_columns.append(
+            func.sum(
+                case(
+                    (
+                        or_(
+                            GHSACache.ghsa_id.ilike(pat, escape="\\"),
+                            GHSACache.cve_id.ilike(pat, escape="\\"),
+                            GHSACache.summary.ilike(pat, escape="\\"),
+                            GHSACache.description.ilike(pat, escape="\\"),
+                            GHSACache.html_url.ilike(pat, escape="\\"),
+                            GHSACache.ghsa_id.in_(pkg_sub),
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ).label(f"g_{idx}")
+        )
     if columns:
         counts_row = (
             db.query(*columns)
@@ -82,14 +107,17 @@ def list_keywords(
             )
             .one()
         )
+        ghsa_counts_row = db.query(*ghsa_columns).one()
     else:
         counts_row = ()
+        ghsa_counts_row = ()
 
     result = []
     for idx, (kw, username) in enumerate(rows):
         out = KeywordOut.model_validate(kw)
         out.added_by = username
         out.fetched_count = int(getattr(counts_row, f"k_{idx}", 0) or 0)
+        out.ghsa_count = int(getattr(ghsa_counts_row, f"g_{idx}", 0) or 0)
         result.append(out)
     return result
 
@@ -142,9 +170,29 @@ def add_keyword(
         .scalar()
         or 0
     )
+    pkg_sub = (
+        db.query(GHSAAffected.ghsa_id)
+        .filter(GHSAAffected.package_name.ilike(pat, escape="\\"))
+    )
+    ghsa_cnt = (
+        db.query(func.count(GHSACache.ghsa_id))
+        .filter(
+            or_(
+                GHSACache.ghsa_id.ilike(pat, escape="\\"),
+                GHSACache.cve_id.ilike(pat, escape="\\"),
+                GHSACache.summary.ilike(pat, escape="\\"),
+                GHSACache.description.ilike(pat, escape="\\"),
+                GHSACache.html_url.ilike(pat, escape="\\"),
+                GHSACache.ghsa_id.in_(pkg_sub),
+            )
+        )
+        .scalar()
+        or 0
+    )
     out = KeywordOut.model_validate(row)
     out.added_by = user.username
     out.fetched_count = int(cnt)
+    out.ghsa_count = int(ghsa_cnt)
     return out
 
 

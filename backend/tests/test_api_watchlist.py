@@ -124,3 +124,19 @@ def test_delete_keyword_purges_orphaned_cve_and_ghsa_rows(client, db):
     assert db.query(CVECache).filter_by(cve_id="CVE-2099-SHARED").one_or_none() is not None
     assert db.query(GHSACache).filter_by(ghsa_id="GHSA-0000-0000-0001").one_or_none() is None
     assert db.query(GHSACache).filter_by(ghsa_id="GHSA-0000-0000-0002").one_or_none() is not None
+
+    # Verify remaining keyword reports independent CVE (1) vs GHSA (2) counts
+    upsert_ghsa({
+        "ghsa_id": "GHSA-0000-0000-0003",
+        "summary": "another sharedpkg advisory",
+        "severity": "MEDIUM",
+        "published_at": "2026-11-02T00:00:00Z",
+        "updated_at": "2026-11-02T00:00:00Z",
+        "vulnerabilities": [{"package": {"ecosystem": "go", "name": "sharedpkg"}}],
+    }, db)
+    db.commit()
+
+    kw_list = client.get("/api/watchlist").json()
+    shared_entry = next(k for k in kw_list if k["keyword"] == "sharedpkg")
+    assert shared_entry["fetched_count"] == 1
+    assert shared_entry["ghsa_count"] == 2
