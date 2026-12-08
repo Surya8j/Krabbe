@@ -1,0 +1,402 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 360" width="100%" role="img" aria-label="Krabbe 3D Manual Scan Pipeline">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; stroke: #21262d; stroke-width: 1; }
+      .panel-div { stroke: #21262d; stroke-width: 1; }
+      .plate-bg { fill: #11161f; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .eyebrow { fill: #f97316; font-size: 10px; font-weight: 700; letter-spacing: 0.08em; }
+      .title { fill: #f0f6fc; font-size: 15px; font-weight: 600; }
+      .chrome { fill: #8b949e; font-size: 10.5px; }
+      .chrome-hi { fill: #f0f6fc; font-weight: 600; }
+      .grid-line { stroke: rgba(235, 238, 245, 0.055); stroke-width: 1; fill: none; }
+      .grid-plus { stroke: rgba(235, 238, 245, 0.18); stroke-width: 1; }
+      .trace-floor { stroke: rgba(235, 238, 245, 0.2); stroke-width: 1; fill: none; }
+      .zone-floor { fill: rgba(235, 238, 245, 0.018); stroke: rgba(235, 238, 245, 0.24); stroke-width: 1; }
+      .zone-pillar { stroke: rgba(235, 238, 245, 0.16); stroke-width: 1; }
+      .zone-roof { fill: none; stroke: rgba(235, 238, 245, 0.22); stroke-width: 1; stroke-dasharray: 3 4; }
+      .zone-lbl { fill: #8b949e; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; }
+      .arc-done { fill: none; stroke: rgba(16, 185, 129, 0.55); stroke-width: 1.3; }
+      .arc-active { fill: none; stroke: #f97316; stroke-width: 1.8; stroke-dasharray: 220; stroke-dashoffset: 220; }
+      .rail-row { fill: transparent; }
+      .rail-sq { fill: #161b22; stroke: #6e7681; stroke-width: 1; }
+      .rail-num { fill: #8b949e; font-size: 10px; }
+      .rail-txt { fill: #8b949e; font-size: 11.5px; }
+      .node-box { fill: #0d1117; stroke: #8b949e; stroke-width: 1.2; }
+      .node-core { fill: #10b981; }
+      .node-pill { fill: rgba(13, 17, 23, 0.9); stroke: #30363d; stroke-width: 1; rx: 3; }
+      .node-pill-num { fill: #f97316; font-size: 9.5px; font-weight: 700; }
+      .node-pill-txt { fill: #c9d1d9; font-size: 9.5px; }
+      .node-ring { fill: none; stroke: #f97316; stroke-width: 1.4; stroke-dasharray: 5 3; opacity: 0; transform-box: fill-box; transform-origin: center; }
+
+      /* 16s loop across 8 steps (2s per step) */
+      @keyframes stepActive {
+        0%, 12.4%   { opacity: 1; }
+        12.5%, 100% { opacity: 0; }
+      }
+      @keyframes railHighlight {
+        0%, 12.4%   { fill: rgba(249, 115, 22, 0.12); }
+        12.5%, 100% { fill: transparent; }
+      }
+      @keyframes textHighlight {
+        0%, 12.4%   { fill: #f0f6fc; font-weight: 600; }
+        12.5%, 100% { fill: #8b949e; font-weight: 400; }
+      }
+      @keyframes sqHighlight {
+        0%, 12.4%   { fill: #f97316; stroke: #f97316; }
+        12.5%, 100% { fill: #10b981; stroke: #10b981; }
+      }
+      @keyframes pillStroke {
+        0%, 12.4%   { stroke: #f97316; stroke-width: 1.5; }
+        12.5%, 100% { stroke: rgba(16, 185, 129, 0.5); stroke-width: 1; }
+      }
+      @keyframes zoneGlow0 {
+        0%, 37.4%   { stroke: rgba(249, 115, 22, 0.65); fill: rgba(249, 115, 22, 0.055); }
+        37.5%, 100% { stroke: rgba(235, 238, 245, 0.22); fill: rgba(235, 238, 245, 0.015); }
+      }
+      @keyframes zoneGlow1 {
+        0%, 37.4%    { stroke: rgba(235, 238, 245, 0.22); fill: rgba(235, 238, 245, 0.015); }
+        37.5%, 74.9% { stroke: rgba(249, 115, 22, 0.65); fill: rgba(249, 115, 22, 0.055); }
+        75%, 100%    { stroke: rgba(235, 238, 245, 0.22); fill: rgba(235, 238, 245, 0.015); }
+      }
+      @keyframes zoneGlow2 {
+        0%, 74.9%   { stroke: rgba(235, 238, 245, 0.22); fill: rgba(235, 238, 245, 0.015); }
+        75%, 100%   { stroke: rgba(249, 115, 22, 0.65); fill: rgba(249, 115, 22, 0.055); }
+      }
+      @keyframes arcDraw {
+        0%          { stroke-dashoffset: 220; opacity: 1; }
+        10%, 12.4%  { stroke-dashoffset: 0; opacity: 1; }
+        12.5%, 100% { stroke-dashoffset: 0; opacity: 0; }
+      }
+
+      .z0-box { animation: zoneGlow0 16s infinite; }
+      .z1-box { animation: zoneGlow1 16s infinite; }
+      .z2-box { animation: zoneGlow2 16s infinite; }
+
+      .s0-bg { animation: railHighlight 16s infinite 0s; }
+      .s1-bg { animation: railHighlight 16s infinite 2s; }
+      .s2-bg { animation: railHighlight 16s infinite 4s; }
+      .s3-bg { animation: railHighlight 16s infinite 6s; }
+      .s4-bg { animation: railHighlight 16s infinite 8s; }
+      .s5-bg { animation: railHighlight 16s infinite 10s; }
+      .s6-bg { animation: railHighlight 16s infinite 12s; }
+      .s7-bg { animation: railHighlight 16s infinite 14s; }
+
+      .s0-tx { animation: textHighlight 16s infinite 0s; }
+      .s1-tx { animation: textHighlight 16s infinite 2s; }
+      .s2-tx { animation: textHighlight 16s infinite 4s; }
+      .s3-tx { animation: textHighlight 16s infinite 6s; }
+      .s4-tx { animation: textHighlight 16s infinite 8s; }
+      .s5-tx { animation: textHighlight 16s infinite 10s; }
+      .s6-tx { animation: textHighlight 16s infinite 12s; }
+      .s7-tx { animation: textHighlight 16s infinite 14s; }
+
+      .s0-sq { animation: sqHighlight 16s infinite 0s; }
+      .s1-sq { animation: sqHighlight 16s infinite 2s; }
+      .s2-sq { animation: sqHighlight 16s infinite 4s; }
+      .s3-sq { animation: sqHighlight 16s infinite 6s; }
+      .s4-sq { animation: sqHighlight 16s infinite 8s; }
+      .s5-sq { animation: sqHighlight 16s infinite 10s; }
+      .s6-sq { animation: sqHighlight 16s infinite 12s; }
+      .s7-sq { animation: sqHighlight 16s infinite 14s; }
+
+      .s0-pl { animation: pillStroke 16s infinite 0s; }
+      .s1-pl { animation: pillStroke 16s infinite 2s; }
+      .s2-pl { animation: pillStroke 16s infinite 4s; }
+      .s3-pl { animation: pillStroke 16s infinite 6s; }
+      .s4-pl { animation: pillStroke 16s infinite 8s; }
+      .s5-pl { animation: pillStroke 16s infinite 10s; }
+      .s6-pl { animation: pillStroke 16s infinite 12s; }
+      .s7-pl { animation: pillStroke 16s infinite 14s; }
+
+      .s0-rg { animation: stepActive 16s infinite 0s; }
+      .s1-rg { animation: stepActive 16s infinite 2s; }
+      .s2-rg { animation: stepActive 16s infinite 4s; }
+      .s3-rg { animation: stepActive 16s infinite 6s; }
+      .s4-rg { animation: stepActive 16s infinite 8s; }
+      .s5-rg { animation: stepActive 16s infinite 10s; }
+      .s6-rg { animation: stepActive 16s infinite 12s; }
+      .s7-rg { animation: stepActive 16s infinite 14s; }
+
+      .a0 { animation: arcDraw 16s infinite 0s; }
+      .a1 { animation: arcDraw 16s infinite 2s; }
+      .a2 { animation: arcDraw 16s infinite 4s; }
+      .a3 { animation: arcDraw 16s infinite 6s; }
+      .a4 { animation: arcDraw 16s infinite 8s; }
+      .a5 { animation: arcDraw 16s infinite 10s; }
+      .a6 { animation: arcDraw 16s infinite 12s; }
+    </style>
+
+    <!-- 3D Parabolic Arc Paths (projected with theta=-0.25, squash=0.68, lift=0.92) -->
+    <path id="arc0" d="M 353 139 Q 368 95 374 191" />
+    <path id="arc1" d="M 374 191 Q 390 148 395 244" />
+    <path id="arc2" d="M 395 244 Q 478 168 552 218" />
+    <path id="arc3" d="M 552 218 Q 536 135 531 165" />
+    <path id="arc4" d="M 531 165 Q 515 84 510 113" />
+    <path id="arc5" d="M 510 113 Q 598 46 680 109" />
+    <path id="arc6" d="M 680 109 Q 700 115 708 179" />
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="4" y="4" width="912" height="352" rx="6" class="bg" />
+  <rect x="236" y="5" width="679" height="350" rx="5" class="plate-bg" />
+  <line x1="236" y1="4" x2="236" y2="356" class="panel-div" />
+
+  <!-- Corner + Crosshairs -->
+  <text x="1" y="10" class="mono chrome">+</text>
+  <text x="911" y="10" class="mono chrome">+</text>
+  <text x="1" y="358" class="mono chrome">+</text>
+  <text x="911" y="358" class="mono chrome">+</text>
+
+  <!-- Left Rail: 8 Manual Scan Steps -->
+  <text x="20" y="30" class="mono eyebrow">[ MANUAL SCAN ]</text>
+  <text x="20" y="50" class="sans title">Scan pipeline</text>
+
+  <g transform="translate(14, 68)">
+    <g transform="translate(0, 0)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s0-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s0-sq" />
+      <text x="22" y="17" class="mono rail-num">01</text>
+      <text x="44" y="17" class="sans rail-txt s0-tx">Fetch NVD CVEs</text>
+    </g>
+    <g transform="translate(0, 30)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s1-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s1-sq" />
+      <text x="22" y="17" class="mono rail-num">02</text>
+      <text x="44" y="17" class="sans rail-txt s1-tx">Watchlist CVEs</text>
+    </g>
+    <g transform="translate(0, 60)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s2-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s2-sq" />
+      <text x="22" y="17" class="mono rail-num">03</text>
+      <text x="44" y="17" class="sans rail-txt s2-tx">New-Asset CPEs</text>
+    </g>
+    <g transform="translate(0, 90)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s3-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s3-sq" />
+      <text x="22" y="17" class="mono rail-num">04</text>
+      <text x="44" y="17" class="sans rail-txt s3-tx">Refresh CISA KEV</text>
+    </g>
+    <g transform="translate(0, 120)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s4-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s4-sq" />
+      <text x="22" y="17" class="mono rail-num">05</text>
+      <text x="44" y="17" class="sans rail-txt s4-tx">Refresh EPSS Scores</text>
+    </g>
+    <g transform="translate(0, 150)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s5-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s5-sq" />
+      <text x="22" y="17" class="mono rail-num">06</text>
+      <text x="44" y="17" class="sans rail-txt s5-tx">GitHub Advisories</text>
+    </g>
+    <g transform="translate(0, 180)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s6-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s6-sq" />
+      <text x="22" y="17" class="mono rail-num">07</text>
+      <text x="44" y="17" class="sans rail-txt s6-tx">Asset Match Scan</text>
+    </g>
+    <g transform="translate(0, 210)">
+      <rect x="0" y="0" width="208" height="26" rx="4" class="rail-row s7-bg" />
+      <rect x="8" y="10" width="6" height="6" class="rail-sq s7-sq" />
+      <text x="22" y="17" class="mono rail-num">08</text>
+      <text x="44" y="17" class="sans rail-txt s7-tx">Cleanup Outdated CVEs</text>
+    </g>
+  </g>
+
+  <!-- Right 3D Isometric Plate -->
+  <!-- Isometric Floor Grid -->
+  <g class="grid-line">
+    <line x1="265" y1="115" x2="765" y2="32" />
+    <line x1="280" y1="152" x2="780" y2="69" />
+    <line x1="295" y1="189" x2="795" y2="106" />
+    <line x1="310" y1="226" x2="810" y2="143" />
+    <line x1="325" y1="263" x2="825" y2="180" />
+    <line x1="340" y1="300" x2="840" y2="217" />
+    <line x1="285" y1="95"  x2="365" y2="295" />
+    <line x1="385" y1="78"  x2="465" y2="278" />
+    <line x1="485" y1="62"  x2="565" y2="262" />
+    <line x1="585" y1="45"  x2="665" y2="245" />
+    <line x1="685" y1="28"  x2="765" y2="228" />
+    <line x1="785" y1="12"  x2="865" y2="212" />
+  </g>
+
+  <!-- 3D Extruded Zone 0: Ingest (01-03) -->
+  <g>
+    <polygon points="292,130 402,111 462,260 352,279" class="zone-floor z0-box" />
+    <line x1="292" y1="130" x2="292" y2="108" class="zone-pillar" />
+    <line x1="402" y1="111" x2="402" y2="89"  class="zone-pillar" />
+    <line x1="462" y1="260" x2="462" y2="238" class="zone-pillar" />
+    <line x1="352" y1="279" x2="352" y2="257" class="zone-pillar" />
+    <polygon points="292,108 402,89 462,238 352,257" class="zone-roof" />
+    <text x="355" y="293" class="mono zone-lbl">01–03 · INGEST</text>
+  </g>
+
+  <!-- 3D Extruded Zone 1: Enrich (04-06) -->
+  <g>
+    <polygon points="449,104 559,85 619,234 509,253" class="zone-floor z1-box" />
+    <line x1="449" y1="104" x2="449" y2="82"  class="zone-pillar" />
+    <line x1="559" y1="85"  x2="559" y2="63"  class="zone-pillar" />
+    <line x1="619" y1="234" x2="619" y2="212" class="zone-pillar" />
+    <line x1="509" y1="253" x2="509" y2="231" class="zone-pillar" />
+    <polygon points="449,82 559,63 619,212 509,231" class="zone-roof" />
+    <text x="512" y="267" class="mono zone-lbl">04–06 · ENRICH</text>
+  </g>
+
+  <!-- 3D Extruded Zone 2: Match & Prune (07-08) -->
+  <g>
+    <polygon points="612,92 738,71 788,195 662,216" class="zone-floor z2-box" />
+    <line x1="612" y1="92"  x2="612" y2="70"  class="zone-pillar" />
+    <line x1="738" y1="71"  x2="738" y2="49"  class="zone-pillar" />
+    <line x1="788" y1="195" x2="788" y2="173" class="zone-pillar" />
+    <line x1="662" y1="216" x2="662" y2="194" class="zone-pillar" />
+    <polygon points="612,70 738,49 788,173 662,194" class="zone-roof" />
+    <text x="665" y="230" class="mono zone-lbl">07–08 · MATCH &amp; PRUNE</text>
+  </g>
+
+  <!-- Orthogonal Floor Circuit Traces (01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07 -> 08) -->
+  <polyline points="353,149 374,201 395,254 552,228 531,175 510,123 595,109 604,131 680,119 708,189" class="trace-floor" />
+
+  <!-- Base 3D Parabolic Arcs (completed green tracks + active orange progressive arcs) -->
+  <use href="#arc0" class="arc-done" />
+  <use href="#arc1" class="arc-done" />
+  <use href="#arc2" class="arc-done" />
+  <use href="#arc3" class="arc-done" />
+  <use href="#arc4" class="arc-done" />
+  <use href="#arc5" class="arc-done" />
+  <use href="#arc6" class="arc-done" />
+
+  <use href="#arc0" class="arc-active a0" />
+  <use href="#arc1" class="arc-active a1" />
+  <use href="#arc2" class="arc-active a2" />
+  <use href="#arc3" class="arc-active a3" />
+  <use href="#arc4" class="arc-active a4" />
+  <use href="#arc5" class="arc-active a5" />
+  <use href="#arc6" class="arc-active a6" />
+
+  <!-- Animated 3D Packets Flying Along the Sequential Chain -->
+  <g>
+    <rect x="-3.5" y="-3.5" width="7" height="7" fill="#f97316" opacity="0">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 353 139 Q 368 95 374 191" />
+      <animate attributeName="opacity" values="1;1;0;0" keyTimes="0;0.12;0.125;1" dur="16s" repeatCount="indefinite" />
+    </rect>
+    <rect x="-3.5" y="-3.5" width="7" height="7" fill="#f97316" opacity="0">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 374 191 Q 390 148 395 244" />
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.124;0.125;0.245;0.25;1" dur="16s" repeatCount="indefinite" />
+    </rect>
+    <rect x="-3.5" y="-3.5" width="7" height="7" fill="#f97316" opacity="0">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 395 244 Q 478 168 552 218" />
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.249;0.25;0.37;0.375;1" dur="16s" repeatCount="indefinite" />
+    </rect>
+    <rect x="-3.5" y="-3.5" width="7" height="7" fill="#f97316" opacity="0">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 552 218 Q 536 135 531 165" />
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.374;0.375;0.495;0.5;1" dur="16s" repeatCount="indefinite" />
+    </rect>
+    <rect x="-3.5" y="-3.5" width="7" height="7" fill="#f97316" opacity="0">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 531 165 Q 515 84 510 113" />
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.499;0.5;0.62;0.625;1" dur="16s" repeatCount="indefinite" />
+    </rect>
+    <rect x="-3.5" y="-3.5" width="7" height="7" fill="#f97316" opacity="0">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 510 113 Q 598 46 680 109" />
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.624;0.625;0.745;0.75;1" dur="16s" repeatCount="indefinite" />
+    </rect>
+    <rect x="-3.5" y="-3.5" width="7" height="7" fill="#f97316" opacity="0">
+      <animateMotion dur="2s" repeatCount="indefinite" path="M 680 109 Q 700 115 708 179" />
+      <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="0;0.749;0.75;0.87;0.875;1" dur="16s" repeatCount="indefinite" />
+    </rect>
+  </g>
+
+  <!-- 8 3D Nodes + Stems + Floating Labels -->
+  <!-- 01 Fetch NVD CVEs -->
+  <g transform="translate(353, 139)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#f97316" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s0-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="104" height="17" class="node-pill s0-pl" />
+    <text x="15" y="3" class="mono node-pill-num">01</text>
+    <text x="31" y="3" class="mono node-pill-txt">Fetch NVD CVEs</text>
+  </g>
+
+  <!-- 02 Watchlist CVEs -->
+  <g transform="translate(374, 191)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#10b981" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s1-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="104" height="17" class="node-pill s1-pl" />
+    <text x="15" y="3" class="mono node-pill-num">02</text>
+    <text x="31" y="3" class="mono node-pill-txt">Watchlist CVEs</text>
+  </g>
+
+  <!-- 03 New-Asset CPEs -->
+  <g transform="translate(395, 244)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#10b981" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s2-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="106" height="17" class="node-pill s2-pl" />
+    <text x="15" y="3" class="mono node-pill-num">03</text>
+    <text x="31" y="3" class="mono node-pill-txt">New-Asset CPEs</text>
+  </g>
+
+  <!-- 04 Refresh CISA KEV -->
+  <g transform="translate(552, 218)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#10b981" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s3-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="114" height="17" class="node-pill s3-pl" />
+    <text x="15" y="3" class="mono node-pill-num">04</text>
+    <text x="31" y="3" class="mono node-pill-txt">Refresh CISA KEV</text>
+  </g>
+
+  <!-- 05 Refresh EPSS Scores -->
+  <g transform="translate(531, 165)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#10b981" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s4-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="128" height="17" class="node-pill s4-pl" />
+    <text x="15" y="3" class="mono node-pill-num">05</text>
+    <text x="31" y="3" class="mono node-pill-txt">Refresh EPSS Scores</text>
+  </g>
+
+  <!-- 06 GitHub Advisories -->
+  <g transform="translate(510, 113)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#10b981" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s5-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="118" height="17" class="node-pill s5-pl" />
+    <text x="15" y="3" class="mono node-pill-num">06</text>
+    <text x="31" y="3" class="mono node-pill-txt">GitHub Advisories</text>
+  </g>
+
+  <!-- 07 Asset Match Scan -->
+  <g transform="translate(680, 109)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#10b981" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s6-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="114" height="17" class="node-pill s6-pl" />
+    <text x="15" y="3" class="mono node-pill-num">07</text>
+    <text x="31" y="3" class="mono node-pill-txt">Asset Match Scan</text>
+  </g>
+
+  <!-- 08 Cleanup Outdated CVEs -->
+  <g transform="translate(708, 179)">
+    <line x1="0" y1="0" x2="0" y2="10" stroke="#10b981" stroke-width="1" />
+    <circle cx="0" cy="0" r="13" class="node-ring s7-rg" />
+    <rect x="-4" y="-4" width="8" height="8" class="node-box" />
+    <rect x="-2" y="-2" width="4" height="4" class="node-core" />
+    <rect x="10" y="-9" width="140" height="17" class="node-pill s7-pl" />
+    <text x="15" y="3" class="mono node-pill-num">08</text>
+    <text x="31" y="3" class="mono node-pill-txt">Cleanup Outdated CVEs</text>
+  </g>
+
+  <!-- Corner HUD Chrome -->
+  <text x="252" y="24" class="mono chrome chrome-hi">manual_scan</text>
+  <text x="854" y="24" class="mono chrome"><tspan class="chrome-hi">// 01–08</tspan></text>
+  <text x="252" y="342" class="mono chrome">Pipeline <tspan class="chrome-hi">01 → 02 → 03 → 04 → 05 → 06 → 07 → 08</tspan></text>
+</svg>

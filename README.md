@@ -10,6 +10,10 @@
 
 Krabbe pulls vulnerabilities from **NIST NVD** and **GitHub Security Advisories (GHSA)**, enriches them with **FIRST EPSS** scores and the **CISA KEV** list, and matches them against your software inventory and watchlist keywords.
 
+<p align="center">
+  <img src="frontend/static/manual-scan-3d.svg" alt="Krabbe 3D Manual Scan Pipeline" width="100%">
+</p>
+
 ## Features
 
 - **Asset matching**: Add your software and versions (or CPE 2.3 strings) to see which CVEs affect your servers.
