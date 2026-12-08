@@ -184,38 +184,6 @@
 </div>
 
 <div class="dash-grid-3 mb-3">
-  <!-- Watchlist hits -->
-  <div class="d-flex" style="min-width:0">
-    <div class="card dash-scroll-card flex-fill d-flex flex-column">
-      <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
-        <span>Watchlist hits</span>
-        <a href="/news" class="text-xs text-muted text-decoration-none">View all →</a>
-      </div>
-      <div id="wl-hits-body" class="flex-fill overflow-y-auto" style="min-height:0">
-        <div class="text-center text-muted py-4 text-sm" id="wl-hits-placeholder">Loading…</div>
-      </div>
-    </div>
-  </div>
-  <!-- Top CVEs -->
-  <div class="d-flex" style="min-width:0">
-    <div class="card dash-scroll-card flex-fill d-flex flex-column">
-      <div class="card-header flex-shrink-0">Top affecting CVEs</div>
-      <div class="card-body p-0 flex-fill overflow-y-auto" style="min-height:0">
-        <table class="table table-sm table-hover mb-0" id="top-cves-table">
-          <thead class="table-light">
-            <tr>
-              <th>CVE</th>
-              <th>Severity</th>
-              <th>KEV</th>
-              <th class="text-end">EPSS</th>
-              <th class="text-end">Assets</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </div>
-  </div>
   <!-- Access vector hierarchy — read-only legend.
        Rows = how the attacker reaches the target (CVSS AV), columns = the
        creds they need (CVSS PR). Colour scale reuses --sev-* tokens. -->
@@ -265,14 +233,7 @@
       </div>
     </div>
   </div>
-</div>
-
-<!-- Operational signals row: New KEV hits (left) + Job health (right). KEV
-     items are CISA's "actively exploited in the wild" set; surfacing the
-     ones that newly matched the fleet in the last 7 days gives operators a
-     priority queue for the day. Job health catches the failure mode where
-     the page looks fine but a nightly job has been silently failing. -->
-<div class="dash-grid-2 mb-3">
+  <!-- New KEV hits -->
   <div class="d-flex" style="min-width:0">
     <div class="card dash-scroll-card flex-fill d-flex flex-column">
       <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
@@ -284,6 +245,7 @@
       </div>
     </div>
   </div>
+  <!-- Job health -->
   <div class="d-flex" style="min-width:0">
     <div class="card dash-scroll-card flex-fill d-flex flex-column">
       <div class="card-header d-flex justify-content-between align-items-center flex-shrink-0">
@@ -307,6 +269,49 @@
     </div>
   </div>
 </div>
+
+<!-- Interactive 3D Manual Scan Pipeline — minimal 8-step 3D isometric canvas
+     showing the exact steps executed by manual_scan. -->
+<section class="cw-section mb-3" id="kr-engine-showcase" aria-label="Manual Scan 3D Pipeline">
+  <div class="cw-frame">
+    <span class="cw-plus is-tl" aria-hidden="true">+</span>
+    <span class="cw-plus is-tr" aria-hidden="true">+</span>
+    <span class="cw-plus is-bl" aria-hidden="true">+</span>
+    <span class="cw-plus is-br" aria-hidden="true">+</span>
+
+    <div class="cw-stage" id="cw-stage">
+      <!-- Left minimal rail: only the 8 manual_scan steps -->
+      <div class="cw-copy">
+        <div class="cw-head">
+          <div class="d-flex align-items-center justify-content-between gap-2">
+            <span class="cw-eyebrow">[ MANUAL SCAN ]</span>
+            <button type="button" class="cw-pause" id="cw-pause-btn" aria-label="Pause animation" title="Pause animation">
+              <svg id="cw-pause-icon" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                <rect x="1.5" y="1.5" width="2.4" height="7" fill="currentColor"></rect>
+                <rect x="6.1" y="1.5" width="2.4" height="7" fill="currentColor"></rect>
+              </svg>
+            </button>
+          </div>
+          <h3 class="cw-title">Scan pipeline</h3>
+        </div>
+
+        <nav class="cw-rail" aria-label="Manual scan steps">
+          <ol id="cw-rail-list"></ol>
+        </nav>
+      </div>
+
+      <!-- Right 3D isometric canvas plate -->
+      <div class="cw-plate" id="cw-plate" aria-hidden="true">
+        <canvas id="cw-canvas-base"></canvas>
+        <canvas id="cw-canvas-fg"></canvas>
+        <div class="cw-labels" id="cw-labels"></div>
+        <p class="cw-chrome is-repo" id="cw-chrome-job">manual_scan</p>
+        <p class="cw-chrome is-count" id="cw-chrome-count">// 01 <span>/ 08</span></p>
+        <p class="cw-readout" id="cw-readout"></p>
+      </div>
+    </div>
+  </div>
+</section>
 
 {% endblock %}
 {% block scripts %}

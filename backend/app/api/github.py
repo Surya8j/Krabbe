@@ -80,8 +80,9 @@ def _apply_filters(
             func.upper(GHSACache.severity) != "UNKNOWN",
         )
     # Skip the default date cutoff when `all_time` is toggled or when performing
-    # a targeted text search (`q`), matching CVE Intel (`/api/news`) behaviour.
-    if since and not all_time and not q:
+    # a targeted query (`q`, `watchlist_only`, `changed_only`, `new_only`),
+    # matching CVE Intel (`/api/news`) and the watchlist pill counts.
+    if since and not all_time and not q and not watchlist_only and not changed_only and not new_only:
         dt = datetime.combine(since, datetime.min.time())
         qry = qry.filter(or_(
             GHSACache.published_at >= dt,

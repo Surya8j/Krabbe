@@ -649,6 +649,11 @@
   // ("Scan in progress by alice — ").
   function _renderScanStatus(e, rawMsg, prefix) {
     const parsed = _parseScanMsg(rawMsg);
+    if (typeof window._onScanProgress === "function") {
+      const m = rawMsg && rawMsg.match(/Step\s+(\d+)\s*\/\s*(\d+)/i);
+      const stepIdx = m ? Math.max(0, Math.min(7, parseInt(m[1], 10) - 1)) : null;
+      window._onScanProgress({ running: true, stepIdx, rawMsg: parsed.text || rawMsg || "Scanning…" });
+    }
     if (e.stepBadge) {
       if (parsed.badge) {
         if (e.stepBadge.textContent !== parsed.badge) e.stepBadge.textContent = parsed.badge;
@@ -695,6 +700,9 @@
       if (e.progressBar) e.progressBar.style.width = "0%";
     }
     document.body.classList.remove("scan-running");
+    if (typeof window._onScanProgress === "function") {
+      window._onScanProgress({ running: false, stepIdx: null, rawMsg: "" });
+    }
   }
 
   function _startPoll() {

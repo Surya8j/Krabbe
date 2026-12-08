@@ -64,17 +64,10 @@ function _populateIntelChip(d) {
   _setKpi("kpi-intel-kev",      d.kev || 0);
 }
 
-async function loadIntelStats() {
-  const res = await api("/api/news/stats");
-  if (!res.ok) return;
-  const d = await res.json();
-  _populateIntelChip(d);
-}
-
 async function loadGHSAStats() {
-  // /api/github/stats with no params returns all-time GHSA cache stats —
-  // matches the GitHub-page default view.
-  const res = await api("/api/github/stats");
+  // Dashboard GHSA chip reflects only advisories matching the user's
+  // watchlist pills on /github (watchlist=true & all_time=true).
+  const res = await api("/api/github/stats?watchlist=true&all_time=true");
   if (!res.ok) return;
   const d = await res.json();
   _setKpi("kpi-ghsa-total",    d.total);
@@ -198,7 +191,7 @@ function _renderWarnings(d) {
   warnEl.style.display = "";
 }
 
-// ── 7d-vs-prev-7d trend (always reflects "now") ────────────────────────────
+// ── 7d-vs-prev-7d trend (based on current proper detections + watchlist counts)
 async function loadTrend() {
   const res = await api("/api/dashboard/timeline?days=14");
   if (!res.ok) return;
@@ -208,8 +201,9 @@ async function loadTrend() {
   let last7 = 0, prev7 = 0;
   for (const p of points) {
     const age = now - window.parseUtc(p.date).getTime();
-    if (age <= ms7)       last7 += p.count;
-    else if (age <= 2 * ms7) prev7 += p.count;
+    const total = (p.count || 0) + (p.intel_count || 0) + (p.ghsa_count || 0);
+    if (age <= ms7)          last7 += total;
+    else if (age <= 2 * ms7) prev7 += total;
   }
   const trendEl = document.getElementById("kpi-trend");
   if (!trendEl) return;
@@ -585,157 +579,13 @@ async function loadCVEPublishTimeline() {
   _renderCVEPublishChart(data);
 }
 
-async function loadWatchlistHits() {
+async function loadIntelStats() {
+  // Dashboard Intel chip reflects only CVEs matching the user's watchlist
+  // keyword pills on /news.
   const res = await api("/api/dashboard/watchlist-summary");
   if (!res.ok) return;
   const d = await res.json();
-
-  const body = document.getElementById("wl-hits-body");
-  if (!body) return;
-
-  if (!d.keywords.length) {
-    window.renderEmptyState(body, {
-      icon: "plus",
-      title: "No watchlist keywords",
-      sub: "Add keywords on the CVE Intel page to start tracking specific products or vendors.",
-      cta: { label: "Add keywords", variant: "outline-secondary", href: "/news" },
-    });
-    return;
-  }
-  if (d.total === 0) {
-    window.renderEmptyState(body, {
-      icon: "shield",
-      title: "No matches yet",
-      sub: "Your watchlist keywords haven't matched any cached CVE in the configured window.",
-    });
-    return;
-  }
-  body.replaceChildren();
-
-  const statsDiv = document.createElement("div");
-  statsDiv.className = "d-flex gap-3 px-3 py-2 border-bottom";
-  statsDiv.innerHTML =
-    `<span class="dash-stat-item"><span class="dash-stat-label">Total</span><span class="dash-stat-value">${d.total}</span></span>` +
-    `<span class="dash-stat-item"><span class="dash-stat-label stat-critical">Critical</span><span class="dash-stat-value stat-critical">${d.critical}</span></span>` +
-    `<span class="dash-stat-item"><span class="dash-stat-label stat-high">High</span><span class="dash-stat-value stat-high">${d.high}</span></span>` +
-    `<span class="dash-stat-item"><span class="dash-stat-label stat-kev">KEV</span><span class="dash-stat-value stat-kev">${d.kev}</span></span>`;
-  body.appendChild(statsDiv);
-
-  for (const cve of d.recent) {
-    const isNew = !!cve.is_new;
-
-    const item = document.createElement("a");
-    item.href = "#";
-    item.dataset.cve = cve.cve_id;
-    item.className = "d-flex justify-content-between align-items-start py-2 border-bottom text-decoration-none";
-    item.style.cssText = "color:inherit;position:relative;" + (isNew ? "padding-left:calc(18px + 0.75rem);" : "padding-left:0.75rem;") + "padding-right:0.75rem;";
-    item.addEventListener("mouseover", () => { item.style.background = "var(--accent-muted)"; });
-    item.addEventListener("mouseout",  () => { item.style.background = ""; });
-
-    const rawDesc = cve.description
-      ? (cve.description.length > 72 ? cve.description.slice(0, 72) + "…" : cve.description)
-      : "";
-    const desc = window.escapeHtml(rawDesc);
-    const safeCveId = window.escapeHtml(cve.cve_id || "");
-    const kevBadge = cve.is_kev ? '<span class="badge kev-badge ms-1">KEV</span>' : "";
-    const newStrip = window.newStripHtml(isNew ? "new" : null);
-    item.innerHTML =
-      newStrip +
-      `<div style="min-width:0">` +
-        `<div class="d-flex align-items-center gap-1">${kevBadge}<span style="font-size:var(--text-sm);font-weight:600">${safeCveId}</span></div>` +
-        `<div class="text-muted" style="font-size:var(--text-xs);line-height:1.3;margin-top:1px">${desc}</div>` +
-      `</div>` +
-      `<div class="flex-shrink-0 ms-2 mt-1">${severityBadge(cve.severity)}</div>`;
-    body.appendChild(item);
-  }
-}
-
-function showDashAssetPopover(btn, assets) {
-  document.querySelectorAll(".dash-assets-popover").forEach(el => el.remove());
-  const pop = document.createElement("div");
-  pop.className = "dash-assets-popover card shadow position-absolute z-3";
-  pop.style.cssText = "min-width:260px;max-width:380px;font-size:var(--text-sm);";
-  const body = document.createElement("div");
-  body.className = "card-body py-2 px-3";
-  const title = document.createElement("div");
-  title.className = "fw-semibold mb-1 small";
-  title.textContent = "Affected assets";
-  body.appendChild(title);
-  assets.forEach(a => {
-    const row = document.createElement("div");
-    row.className = "py-1 border-bottom";
-    const link = document.createElement("a");
-    link.href = "/assets/" + Number(a.id);
-    link.className = "text-decoration-none";
-    link.textContent = a.label == null ? "" : String(a.label);
-    row.appendChild(link);
-    body.appendChild(row);
-  });
-  pop.appendChild(body);
-  document.body.appendChild(pop);
-  const r = btn.getBoundingClientRect();
-  pop.style.top  = (r.bottom + window.scrollY + 4) + "px";
-  pop.style.left = (r.left + window.scrollX) + "px";
-  const close = (e) => {
-    if (!pop.contains(e.target) && e.target !== btn) {
-      pop.remove();
-      document.removeEventListener("click", close);
-    }
-  };
-  setTimeout(() => document.addEventListener("click", close), 0);
-}
-
-function _showTopCveSkeleton() {
-  const tbody = document.querySelector("#top-cves-table tbody");
-  if (!tbody) return;
-  // CVE / Severity / KEV / EPSS / Assets
-  const widths = ["110px","56px","30px","52px","46px"];
-  tbody.replaceChildren();
-  for (let i = 0; i < 5; i++) {
-    const tr = document.createElement("tr");
-    widths.forEach(w => {
-      const td = document.createElement("td");
-      const line = document.createElement("div");
-      line.className = "skeleton sk-line";
-      line.style.width = w;
-      td.appendChild(line);
-      tr.appendChild(td);
-    });
-    tbody.appendChild(tr);
-  }
-}
-
-async function loadTopCVEs() {
-  _showTopCveSkeleton();
-  const res = await api("/api/dashboard/top-cves?limit=10");
-  if (!res.ok) return;
-  const rows = await res.json();
-  const tbody = document.querySelector("#top-cves-table tbody");
-  tbody.replaceChildren();
-  const escForAttr = (s) => String(s).replace(/&/g, "&amp;").replace(/'/g, "&#39;")
-    .replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  rows.forEach(r => {
-    const tr = document.createElement("tr");
-    const assetCell = r.asset_count === 1
-      ? '<a href="/assets/' + Number(r.assets[0].id) + '">' + window.escapeHtml(r.assets[0].label) + '</a>'
-      : '<button class="btn btn-sm btn-outline-secondary py-0 dash-assets-btn" data-assets=\'' + escForAttr(JSON.stringify(r.assets)) + '\'>' + Number(r.asset_count) + ' assets</button>';
-    const epss = r.epss_score != null
-      ? window.epssBadgeHtml(r.epss_score, { bare: true })
-      : '<span class="text-muted text-xs">—</span>';
-    const safeId = window.escapeHtml(r.cve_id || "");
-    tr.innerHTML =
-      '<td><a href="#" class="font-monospace text-xs fw-semibold" data-cve="' + safeId + '">' + safeId + '</a></td>'
-      + '<td>' + severityBadge(r.severity) + '</td>'
-      + '<td>' + (r.is_kev ? '<span class="badge kev-badge">KEV</span>' : '<span class="text-muted text-xs">—</span>') + '</td>'
-      + '<td class="text-end font-monospace">' + epss + '</td>'
-      + '<td class="text-end">' + assetCell + '</td>';
-    tbody.appendChild(tr);
-    const ab = tr.querySelector(".dash-assets-btn");
-    if (ab) ab.addEventListener("click", (e) => {
-      e.stopPropagation();
-      showDashAssetPopover(ab, JSON.parse(ab.dataset.assets));
-    });
-  });
+  _populateIntelChip(d);
 }
 
 async function loadNewKEVHits() {
@@ -916,8 +766,6 @@ document.addEventListener("DOMContentLoaded", () => {
     loadTrend(),
     loadHeatmap(initialYear),
     loadCVEPublishTimeline(),
-    loadTopCVEs(),
-    loadWatchlistHits(),
     loadJobHealth(),
     loadNewKEVHits(),
   ]);
@@ -930,17 +778,562 @@ document.addEventListener("DOMContentLoaded", () => {
     if (_cvePublishData) _renderCVEPublishChart(_cvePublishData);
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
+  initEngineShowcase();
+
   window._onScanComplete = function() {
     loadOverview();
     loadVulnStats();
     loadIntelStats();
     loadGHSAStats();
-    loadTopCVEs();
     loadTrend();
     loadHeatmap(parseInt(document.getElementById("timeline-year").value));
     loadCVEPublishTimeline();
-    loadWatchlistHits();
     loadJobHealth();
     loadNewKEVHits();
   };
 });
+
+// ── 3D Manual Scan Pipeline (sequential 8-step S-curve isometric flow) ─────
+// Matches backend/app/jobs/scan_now.py :: manual_scan() step-by-step:
+//   Zone 0 (Ingest):        01 Fetch NVD CVEs → 02 Watchlist CVEs → 03 New-Asset CPEs
+//   Zone 1 (Enrich):        04 Refresh CISA KEV → 05 Refresh EPSS Scores → 06 GitHub Advisories
+//   Zone 2 (Match & Prune): 07 Asset Match Scan → 08 Cleanup Outdated CVEs
+const _MANUAL_SCAN_STEPS = [
+  { num: "01", id: "cve_fetch",       name: "Fetch NVD CVEs",        zone: 0, pos: [17, 15] },
+  { num: "02", id: "watchlist_fetch", name: "Watchlist CVEs",        zone: 0, pos: [17, 36] },
+  { num: "03", id: "new_assets",      name: "New-Asset CPEs",        zone: 0, pos: [17, 57] },
+  { num: "04", id: "kev_refresh",     name: "Refresh CISA KEV",      zone: 1, pos: [57, 57] },
+  { num: "05", id: "epss_refresh",    name: "Refresh EPSS Scores",   zone: 1, pos: [57, 36] },
+  { num: "06", id: "ghsa_fetch",      name: "GitHub Advisories",     zone: 1, pos: [57, 15] },
+  { num: "07", id: "match_scan",      name: "Asset Match Scan",      zone: 2, pos: [98, 24] },
+  { num: "08", id: "cleanup",         name: "Cleanup Outdated CVEs", zone: 2, pos: [98, 52] },
+];
+
+const _CW_ZONES = [
+  { name: "01–03 · Ingest",        box: [4, 6, 28, 60] },
+  { name: "04–06 · Enrich",        box: [44, 6, 28, 60] },
+  { name: "07–08 · Match & Prune", box: [84, 12, 32, 50] },
+];
+
+// Strictly sequential chain: Step 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
+const _CW_CHAIN_EDGES = [
+  [0, 1],
+  [1, 2],
+  [2, 3],
+  [3, 4],
+  [4, 5],
+  [5, 6],
+  [6, 7],
+];
+
+function initEngineShowcase() {
+  const root = document.getElementById("kr-engine-showcase");
+  if (!root) return;
+
+  const railList = document.getElementById("cw-rail-list");
+  const pauseBtn = document.getElementById("cw-pause-btn");
+  const pauseIcon = document.getElementById("cw-pause-icon");
+  const plate = document.getElementById("cw-plate");
+  const baseCanvas = document.getElementById("cw-canvas-base");
+  const fgCanvas = document.getElementById("cw-canvas-fg");
+  const labelsWrap = document.getElementById("cw-labels");
+  const countEl = document.getElementById("cw-chrome-count");
+  const jobEl = document.getElementById("cw-chrome-job");
+  const readoutEl = document.getElementById("cw-readout");
+
+  const baseCtx = baseCanvas.getContext("2d");
+  const fgCtx = fgCanvas.getContext("2d");
+
+  const N = _MANUAL_SCAN_STEPS.length;
+  const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const easeInOut = (t) => {
+    const x = clamp01(t);
+    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+  };
+
+  // Continuous timeline `cursor` in [0, N): integer part = active step index,
+  // fractional part = smooth transition progress toward the next step.
+  let cursor = 0;
+  let manualTarget = null;
+  let liveScanStep = null;
+  let lastShownIdx = -1;
+  let paused = false;
+  let inView = true;
+  let dpr = 1;
+  let width = 0;
+  let height = 0;
+  let clockSec = 0;
+
+  const zoneWeights = [1, 0, 0];
+  const nodeLifts = new Float32Array(N);
+  let camFocusX = _MANUAL_SCAN_STEPS[0].pos[0];
+  let camFocusY = _MANUAL_SCAN_STEPS[0].pos[1];
+
+  // Build rail buttons
+  railList.replaceChildren();
+  const railBtns = _MANUAL_SCAN_STEPS.map((st, idx) => {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.innerHTML = `
+      <span class="cw-rail-square" aria-hidden="true"></span>
+      <span class="cw-rail-index">${st.num}</span>
+      <span class="cw-rail-name">${window.escapeHtml(st.name)}</span>
+    `;
+    btn.addEventListener("click", () => {
+      manualTarget = idx;
+      syncRailUI(idx);
+    });
+    li.appendChild(btn);
+    railList.appendChild(li);
+    return btn;
+  });
+
+  // Build floating 3D labels
+  labelsWrap.replaceChildren();
+  const zoneEls = _CW_ZONES.map((z) => {
+    const el = document.createElement("span");
+    el.className = "cw-label is-zone";
+    el.innerHTML = `<i></i>${window.escapeHtml(z.name)}`;
+    labelsWrap.appendChild(el);
+    return el;
+  });
+
+  const nodeEls = _MANUAL_SCAN_STEPS.map((st) => {
+    const el = document.createElement("span");
+    el.className = "cw-label is-node";
+    el.innerHTML = `<b>${st.num}</b>${window.escapeHtml(st.name)}`;
+    labelsWrap.appendChild(el);
+    return el;
+  });
+
+  function syncRailUI(activeIdx, liveMsg) {
+    if (activeIdx === lastShownIdx && !liveMsg) return;
+    lastShownIdx = activeIdx;
+    const st = _MANUAL_SCAN_STEPS[activeIdx];
+    const nextSt = _MANUAL_SCAN_STEPS[(activeIdx + 1) % N];
+    railBtns.forEach((btn, i) => {
+      if (i === activeIdx) btn.setAttribute("aria-current", "step");
+      else btn.removeAttribute("aria-current");
+      btn.dataset.done = i < activeIdx ? "true" : "false";
+    });
+    nodeEls.forEach((el, i) => {
+      el.dataset.active = i === activeIdx ? "true" : "false";
+      el.dataset.done = i < activeIdx ? "true" : "false";
+    });
+    countEl.innerHTML = `// ${st.num} <span>/ 08</span>`;
+    jobEl.textContent = liveScanStep !== null
+      ? `LIVE · manual_scan :: ${st.id}`
+      : `manual_scan :: ${st.id}`;
+    const flowText = liveMsg
+      ? window.escapeHtml(liveMsg)
+      : activeIdx < N - 1
+        ? `${window.escapeHtml(st.name)} → ${window.escapeHtml(nextSt.name)}`
+        : `${window.escapeHtml(st.name)} ↺`;
+    readoutEl.innerHTML = `<span>Step <b>${activeIdx + 1}/8</b></span><span><b>${flowText}</b></span>`;
+  }
+
+  function syncPauseBtn() {
+    pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+    pauseIcon.innerHTML = paused
+      ? '<path d="M2 1.5L8.5 5 2 8.5V1.5Z" fill="currentColor"></path>'
+      : '<rect x="1.5" y="1.5" width="2.4" height="7" fill="currentColor"></rect><rect x="6.1" y="1.5" width="2.4" height="7" fill="currentColor"></rect>';
+  }
+
+  pauseBtn.addEventListener("click", () => {
+    paused = !paused;
+    syncPauseBtn();
+  });
+
+  // Sync with live Scan Now job when running
+  window._onScanProgress = function ({ running, stepIdx, rawMsg }) {
+    if (running && stepIdx !== null) {
+      liveScanStep = stepIdx;
+      lastShownIdx = -1;
+      syncRailUI(stepIdx, rawMsg);
+    } else if (!running) {
+      liveScanStep = null;
+      lastShownIdx = -1;
+    }
+  };
+
+  function resize() {
+    width = plate.clientWidth;
+    height = plate.clientHeight;
+    if (!width || !height) return;
+    dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    for (const c of [baseCanvas, fgCanvas]) {
+      c.width = Math.round(width * dpr);
+      c.height = Math.round(height * dpr);
+    }
+    drawScene();
+  }
+
+  function makeProjector() {
+    const W = 122;
+    const H = 72;
+    // Gentle 3D camera yaw & pitch oscillation + active-node camera tracking
+    const theta = -0.26 + Math.sin(clockSec * 0.7) * 0.028;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    const squash = 0.67 + Math.cos(clockSec * 0.55) * 0.02;
+    const lift = 0.92;
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const [gx, gy] of [[0, 0], [W, 0], [0, H], [W, H]]) {
+      const rx = (gx - W / 2) * cosT - (gy - H / 2) * sinT;
+      const ry = ((gx - W / 2) * sinT + (gy - H / 2) * cosT) * squash;
+      minX = Math.min(minX, rx);
+      maxX = Math.max(maxX, rx);
+      minY = Math.min(minY, ry - 6 * lift);
+      maxY = Math.max(maxY, ry);
+    }
+    const padX = 42;
+    const padTop = 52;
+    const padBot = 46;
+    const scale = Math.min(
+      (width - padX * 2) / (maxX - minX),
+      (height - padTop - padBot) / (maxY - minY)
+    );
+    // Subtle 3D camera pan toward the currently active step
+    const panX = (W / 2 - camFocusX) * 0.08 * scale;
+    const panY = (H / 2 - camFocusY) * 0.06 * scale;
+    const ox = padX + (width - padX * 2) / 2 - ((minX + maxX) / 2) * scale + panX;
+    const oy = padTop + (height - padTop - padBot) / 2 - ((minY + maxY) / 2) * scale + panY;
+
+    return {
+      W,
+      H,
+      scale,
+      project(x, y, z = 0) {
+        const cx = x - W / 2;
+        const cy = y - H / 2;
+        return [
+          ox + (cx * cosT - cy * sinT) * scale,
+          oy + ((cx * sinT + cy * cosT) * squash - z * lift) * scale,
+        ];
+      },
+    };
+  }
+
+  function strokePoly(ctx, pts) {
+    if (!pts.length) return;
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i][0], pts[i][1]);
+    }
+  }
+
+  function strokePartialPoly(ctx, pts, progress) {
+    const p = clamp01(progress);
+    if (p <= 0 || pts.length < 2) return pts[0] || [0, 0];
+    let totalLen = 0;
+    const segLens = [];
+    for (let i = 1; i < pts.length; i++) {
+      const len = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      segLens.push(len);
+      totalLen += len;
+    }
+    let rem = totalLen * p;
+    let tip = pts[0];
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length && rem > 0; i++) {
+      const seg = segLens[i - 1] || 1;
+      const t = Math.min(1, rem / seg);
+      tip = [lerp(pts[i - 1][0], pts[i][0], t), lerp(pts[i - 1][1], pts[i][1], t)];
+      ctx.lineTo(tip[0], tip[1]);
+      rem -= seg;
+    }
+    return tip;
+  }
+
+  function pointAlongPoly(pts, progress) {
+    const p = clamp01(progress);
+    if (!pts.length) return [0, 0];
+    const idx = p * (pts.length - 1);
+    const i = Math.min(pts.length - 2, Math.floor(idx));
+    const f = idx - i;
+    return [lerp(pts[i][0], pts[i + 1][0], f), lerp(pts[i][1], pts[i + 1][1], f)];
+  }
+
+  function orthogonalRoute(x1, y1, x2, y2, K) {
+    if (Math.abs(x1 - x2) < 0.5 || Math.abs(y1 - y2) < 0.5) {
+      return [K(x1, y1, 0), K(x2, y2, 0)];
+    }
+    const mx = (x1 + x2) / 2;
+    return [K(x1, y1, 0), K(mx, y1, 0), K(mx, y2, 0), K(x2, y2, 0)];
+  }
+
+  function drawScene() {
+    if (!width || !height) return;
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const lineRgb = isDark ? "235,238,245" : "30,41,59";
+    const accentRgb = isDark ? "249,115,22" : "234,88,12";
+    const greenRgb = "16,185,129";
+    const nodeFill = isDark ? "#0d1117" : "#ffffff";
+    const rgba = (rgb, a) => `rgba(${rgb},${clamp01(a).toFixed(3)})`;
+
+    for (const ctx of [baseCtx, fgCtx]) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      ctx.lineWidth = 1;
+    }
+
+    const activeIdx = Math.min(N - 1, Math.floor(cursor));
+    const stepFrac = clamp01(cursor - activeIdx);
+    const proj = makeProjector();
+    const K = proj.project;
+
+    // 1. Isometric floor grid + crosshairs
+    baseCtx.beginPath();
+    for (let x = -8; x <= proj.W + 8; x += 8) {
+      strokePoly(baseCtx, [K(x, -6), K(x, proj.H + 6)]);
+    }
+    for (let y = -6; y <= proj.H + 6; y += 8) {
+      strokePoly(baseCtx, [K(-8, y), K(proj.W + 8, y)]);
+    }
+    baseCtx.strokeStyle = rgba(lineRgb, isDark ? 0.05 : 0.055);
+    baseCtx.stroke();
+
+    baseCtx.beginPath();
+    for (let x = 0; x <= proj.W; x += 32) {
+      for (let y = 0; y <= proj.H; y += 32) {
+        const [px, py] = K(x, y);
+        baseCtx.moveTo(px - 3, py);
+        baseCtx.lineTo(px + 3, py);
+        baseCtx.moveTo(px, py - 3);
+        baseCtx.lineTo(px, py + 3);
+      }
+    }
+    baseCtx.strokeStyle = rgba(lineRgb, isDark ? 0.16 : 0.18);
+    baseCtx.stroke();
+
+    // 2. Smoothly extruded 3D Zone Enclosures
+    _CW_ZONES.forEach((z, zIdx) => {
+      const [zx, zy, zw, zh] = z.box;
+      const w = zoneWeights[zIdx];
+      const zHeight = lerp(3.0, 5.4, w);
+      const corners = [[zx, zy], [zx + zw, zy], [zx + zw, zy + zh], [zx, zy + zh], [zx, zy]];
+      const floorPts = corners.map(([x, y]) => K(x, y, 0));
+      const roofPts = corners.map(([x, y]) => K(x, y, zHeight));
+
+      baseCtx.beginPath();
+      strokePoly(baseCtx, floorPts);
+      baseCtx.fillStyle = w > 0.05
+        ? rgba(accentRgb, lerp(0.015, isDark ? 0.065 : 0.05, w))
+        : rgba(lineRgb, isDark ? 0.018 : 0.015);
+      baseCtx.fill();
+
+      baseCtx.beginPath();
+      strokePoly(baseCtx, floorPts);
+      baseCtx.strokeStyle = w > 0.05
+        ? rgba(accentRgb, lerp(0.22, 0.6, w))
+        : rgba(lineRgb, 0.22);
+      baseCtx.stroke();
+
+      baseCtx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        strokePoly(baseCtx, [floorPts[i], roofPts[i]]);
+      }
+      baseCtx.strokeStyle = w > 0.05
+        ? rgba(accentRgb, lerp(0.14, 0.38, w))
+        : rgba(lineRgb, 0.14);
+      baseCtx.stroke();
+
+      baseCtx.beginPath();
+      baseCtx.setLineDash([3, 4]);
+      strokePoly(baseCtx, roofPts);
+      baseCtx.strokeStyle = w > 0.05
+        ? rgba(accentRgb, lerp(0.18, 0.5, w))
+        : rgba(lineRgb, 0.18);
+      baseCtx.stroke();
+      baseCtx.setLineDash([]);
+
+      const [lx, ly] = K(zx, zy + zh, 0);
+      zoneEls[zIdx].style.transform = `translate3d(${(lx + 4).toFixed(1)}px,${(ly + 8).toFixed(1)}px,0)`;
+    });
+
+    // 3. Floor circuit traces along the sequential chain (01 → 02 → ... → 08)
+    baseCtx.beginPath();
+    _CW_CHAIN_EDGES.forEach(([fromIdx, toIdx]) => {
+      const [x1, y1] = _MANUAL_SCAN_STEPS[fromIdx].pos;
+      const [x2, y2] = _MANUAL_SCAN_STEPS[toIdx].pos;
+      strokePoly(baseCtx, orthogonalRoute(x1, y1, x2, y2, K));
+    });
+    baseCtx.strokeStyle = rgba(lineRgb, isDark ? 0.22 : 0.18);
+    baseCtx.stroke();
+
+    // 4. Sequential 3D Parabolic Arcs & Smoothly Traveling Packets
+    const travelProgress = easeInOut(stepFrac);
+
+    _CW_CHAIN_EDGES.forEach(([fromIdx, toIdx]) => {
+      const isDoneEdge = toIdx <= activeIdx;
+      const isActiveEdge = fromIdx === activeIdx;
+      if (!isDoneEdge && !isActiveEdge) return;
+
+      const [x1, y1] = _MANUAL_SCAN_STEPS[fromIdx].pos;
+      const [x2, y2] = _MANUAL_SCAN_STEPS[toIdx].pos;
+      const z1 = nodeLifts[fromIdx];
+      const z2 = nodeLifts[toIdx];
+      const dist = Math.hypot(x2 - x1, y2 - y1);
+      const arcPeak = 4.4 + dist * 0.12;
+      const segs = 24;
+      const arcPts = [];
+      for (let s = 0; s <= segs; s++) {
+        const u = s / segs;
+        const z = lerp(z1, z2, u) + 4 * arcPeak * u * (1 - u);
+        arcPts.push(K(lerp(x1, x2, u), lerp(y1, y2, u), z));
+      }
+
+      if (isDoneEdge) {
+        fgCtx.beginPath();
+        strokePoly(fgCtx, arcPts);
+        fgCtx.strokeStyle = rgba(greenRgb, 0.58);
+        fgCtx.lineWidth = 1.25;
+        fgCtx.stroke();
+        fgCtx.lineWidth = 1;
+
+        // Subtle continuous flow pulse along completed edges
+        const flowU = (clockSec * 0.65 + fromIdx * 0.19) % 1;
+        const [fx, fy] = pointAlongPoly(arcPts, flowU);
+        fgCtx.fillStyle = rgba(greenRgb, 0.75);
+        fgCtx.fillRect(fx - 1.8, fy - 1.8, 3.6, 3.6);
+      } else if (isActiveEdge) {
+        const p = liveScanStep !== null ? ((clockSec * 0.9) % 1) : Math.max(0.04, travelProgress);
+        fgCtx.beginPath();
+        const [tx, ty] = strokePartialPoly(fgCtx, arcPts, p);
+        fgCtx.strokeStyle = rgba(accentRgb, 0.94);
+        fgCtx.lineWidth = 1.8;
+        fgCtx.stroke();
+        fgCtx.lineWidth = 1;
+
+        // Glowing packet riding the tip of the 3D arc from Step i -> Step i+1
+        fgCtx.fillStyle = rgba(accentRgb, 1);
+        fgCtx.fillRect(tx - 3, ty - 3, 6, 6);
+        fgCtx.strokeStyle = rgba(accentRgb, 0.4);
+        fgCtx.strokeRect(tx - 6, ty - 6, 12, 12);
+      }
+    });
+
+    // 5. 3D Nodes & Floating Labels
+    _MANUAL_SCAN_STEPS.forEach((st, idx) => {
+      const [nx, ny] = st.pos;
+      const isAct = idx === activeIdx;
+      const isDone = idx < activeIdx;
+      const zLift = nodeLifts[idx];
+      const [px, py] = K(nx, ny, zLift);
+      const [gx, gy] = K(nx, ny, 0);
+
+      if (zLift > 0.08) {
+        fgCtx.beginPath();
+        fgCtx.moveTo(gx, gy);
+        fgCtx.lineTo(px, py);
+        fgCtx.strokeStyle = isAct ? rgba(accentRgb, 0.78) : rgba(greenRgb, 0.45);
+        fgCtx.stroke();
+      }
+
+      if (isAct) {
+        const ringSweep = liveScanStep !== null ? 0.75 : Math.max(0.15, easeInOut(stepFrac));
+        const startAng = -Math.PI / 2 + clockSec * 1.6;
+        fgCtx.beginPath();
+        fgCtx.arc(px, py, 14, startAng, startAng + Math.PI * 2 * ringSweep);
+        fgCtx.strokeStyle = rgba(accentRgb, 0.88);
+        fgCtx.lineWidth = 1.4;
+        fgCtx.stroke();
+        fgCtx.lineWidth = 1;
+      }
+
+      const sz = lerp(6, 8.5, clamp01(zLift / 2.5));
+      fgCtx.fillStyle = nodeFill;
+      fgCtx.fillRect(px - sz / 2, py - sz / 2, sz, sz);
+      fgCtx.strokeStyle = isAct
+        ? rgba(accentRgb, 1)
+        : isDone
+          ? rgba(greenRgb, 0.88)
+          : rgba(lineRgb, 0.5);
+      fgCtx.lineWidth = isAct ? 1.6 : 1;
+      fgCtx.strokeRect(px - sz / 2 + 0.5, py - sz / 2 + 0.5, sz - 1, sz - 1);
+      fgCtx.lineWidth = 1;
+
+      if (isAct || isDone) {
+        fgCtx.fillStyle = isAct ? rgba(accentRgb, 1) : rgba(greenRgb, 0.9);
+        fgCtx.fillRect(px - 2, py - 2, 4, 4);
+      }
+
+      const labelEl = nodeEls[idx];
+      labelEl.style.transform = `translate3d(${(px + 10).toFixed(1)}px,${(py - 9).toFixed(1)}px,0)`;
+    });
+  }
+
+  let lastTime = performance.now();
+  const STEP_DURATION_MS = 1900;
+
+  function tick(now) {
+    const dt = Math.min(80, now - lastTime);
+    lastTime = now;
+
+    if (inView && !document.hidden) {
+      if (!paused) {
+        clockSec += dt / 1000;
+      }
+      if (liveScanStep !== null) {
+        const diff = liveScanStep - cursor;
+        cursor += diff * (1 - Math.exp(-dt * 0.012));
+      } else if (manualTarget !== null) {
+        const diff = manualTarget + 0.02 - cursor;
+        if (Math.abs(diff) < 0.02) {
+          cursor = manualTarget + 0.02;
+          manualTarget = null;
+        } else {
+          cursor += diff * (1 - Math.exp(-dt * 0.015));
+        }
+      } else if (!paused) {
+        cursor = (cursor + dt / STEP_DURATION_MS) % N;
+      }
+
+      const activeIdx = Math.min(N - 1, Math.floor(cursor));
+      syncRailUI(activeIdx);
+
+      // Smoothly interpolate 3D camera focus, zone weights & node Z-lifts
+      const [targetX, targetY] = _MANUAL_SCAN_STEPS[activeIdx].pos;
+      camFocusX += (targetX - camFocusX) * (1 - Math.exp(-dt * 0.008));
+      camFocusY += (targetY - camFocusY) * (1 - Math.exp(-dt * 0.008));
+
+      const activeZone = _MANUAL_SCAN_STEPS[activeIdx].zone;
+      for (let z = 0; z < _CW_ZONES.length; z++) {
+        const targetW = z === activeZone ? 1 : 0;
+        zoneWeights[z] += (targetW - zoneWeights[z]) * (1 - Math.exp(-dt * 0.012));
+      }
+      for (let i = 0; i < N; i++) {
+        const targetLift = i === activeIdx ? 2.5 : i < activeIdx ? 0.6 : 0;
+        nodeLifts[i] += (targetLift - nodeLifts[i]) * (1 - Math.exp(-dt * 0.014));
+      }
+
+      drawScene();
+    }
+    requestAnimationFrame(tick);
+  }
+
+  if ("ResizeObserver" in window) {
+    new ResizeObserver(resize).observe(plate);
+  } else {
+    window.addEventListener("resize", resize);
+  }
+
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+    }, { threshold: 0.15 }).observe(root);
+  }
+
+  new MutationObserver(drawScene).observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+
+  syncRailUI(0);
+  syncPauseBtn();
+  resize();
+  requestAnimationFrame(tick);
+}

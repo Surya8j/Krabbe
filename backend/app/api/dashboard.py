@@ -180,8 +180,17 @@ def timeline(
     dashboard). ``days`` returns the trailing-N window (powers the 7d-vs-
     prev trend stat). ``year`` wins when both are set.
     """
-    from app.api._intel import ignored_cves_subquery
-    from app.models.ghsa import GHSACache
+    from app.api._filters import apply_text_search, ignored_cves_subquery, like_escape
+    from app.models.ghsa import GHSAAffected, GHSACache
+    from app.models.watchlist import UserWatchlistKeyword
+
+    wl_keywords = [
+        kw.keyword.strip()
+        for kw in db.query(UserWatchlistKeyword)
+        .filter(UserWatchlistKeyword.user_id == user.id)
+        .all()
+        if kw.keyword and kw.keyword.strip()
+    ]
 
     if year is not None:
         start = datetime(year, 1, 1)
@@ -192,23 +201,35 @@ def timeline(
         start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
         end = None
 
-    # 1. Asset vulnerability detections (grouped by day + severity)
-    qry = (
+    # 1. Asset vulnerability detections — open matches only, counting distinct
+    # CVE IDs by their earliest active detection date so the heatmap total
+    # matches the Dashboard Vulnerabilities (open) KPI chip.
+    per_cve_sub = (
         db.query(
-            func.date_trunc("day", AssetCVEMatch.detected_at).label("d"),
+            AssetCVEMatch.cve_id.label("cve_id"),
             CVECache.severity.label("sev"),
-            func.count(AssetCVEMatch.id).label("n"),
+            func.min(AssetCVEMatch.detected_at).label("first_detected"),
         )
         .join(CVECache, CVECache.cve_id == AssetCVEMatch.cve_id)
         .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .filter(
             AssetCVEMatch.asset_version_history_id.is_(None),
+            AssetCVEMatch.status == "open",
             Asset.status == "active",
-            AssetCVEMatch.detected_at >= start,
         )
+        .group_by(AssetCVEMatch.cve_id, CVECache.severity)
+        .subquery()
+    )
+    qry = (
+        db.query(
+            func.date_trunc("day", per_cve_sub.c.first_detected).label("d"),
+            per_cve_sub.c.sev.label("sev"),
+            func.count(per_cve_sub.c.cve_id).label("n"),
+        )
+        .filter(per_cve_sub.c.first_detected >= start)
     )
     if end is not None:
-        qry = qry.filter(AssetCVEMatch.detected_at < end)
+        qry = qry.filter(per_cve_sub.c.first_detected < end)
 
     out: dict[str, TimelinePoint] = {}
     for d, sev, n in qry.group_by("d", "sev").order_by("d").all():
@@ -220,51 +241,71 @@ def timeline(
         sev_key = (sev or "UNKNOWN").upper()
         pt.by_severity[sev_key] = pt.by_severity.get(sev_key, 0) + int(n)
 
-    # 2. CVE Intel findings (published_date, scored & non-rejected, excluding ignored)
-    intel_qry = (
-        db.query(
-            func.date_trunc("day", CVECache.published_date).label("d"),
-            func.count(CVECache.cve_id).label("n"),
+    # 2. CVE Intel findings — restricted to the user's watchlist keyword pills
+    if wl_keywords:
+        intel_qry = (
+            db.query(
+                func.date_trunc("day", CVECache.published_date).label("d"),
+                func.count(CVECache.cve_id).label("n"),
+            )
+            .filter(
+                CVECache.is_rejected.is_(False),
+                CVECache.published_date.isnot(None),
+                CVECache.published_date >= start,
+                CVECache.severity.isnot(None),
+                func.upper(CVECache.severity) != "UNKNOWN",
+                ~CVECache.cve_id.in_(ignored_cves_subquery(user, db)),
+            )
         )
-        .filter(
-            CVECache.is_rejected.is_(False),
-            CVECache.published_date.isnot(None),
-            CVECache.published_date >= start,
-            CVECache.severity.isnot(None),
-            func.upper(CVECache.severity) != "UNKNOWN",
-            ~CVECache.cve_id.in_(ignored_cves_subquery(user, db)),
+        intel_qry = apply_text_search(
+            intel_qry, [CVECache.cve_id, CVECache.description], ",".join(wl_keywords), sep=","
         )
-    )
-    if end is not None:
-        intel_qry = intel_qry.filter(CVECache.published_date < end)
+        if end is not None:
+            intel_qry = intel_qry.filter(CVECache.published_date < end)
 
-    for d, n in intel_qry.group_by("d").all():
-        if d is None:
-            continue
-        key = d.date().isoformat()
-        pt = out.setdefault(key, TimelinePoint(date=key))
-        pt.intel_count += int(n)
+        for d, n in intel_qry.group_by("d").all():
+            if d is None:
+                continue
+            key = d.date().isoformat()
+            pt = out.setdefault(key, TimelinePoint(date=key))
+            pt.intel_count += int(n)
 
-    # 3. GitHub Advisory findings (published_at)
-    gh_qry = (
-        db.query(
-            func.date_trunc("day", GHSACache.published_at).label("d"),
-            func.count(GHSACache.ghsa_id).label("n"),
+    # 3. GitHub Advisory findings — restricted to the user's watchlist keyword pills
+    if wl_keywords:
+        esc_terms = [like_escape(t) for t in wl_keywords if t]
+        pkg_wl_sub = (
+            GHSAAffected.__table__.select()
+            .with_only_columns(GHSAAffected.__table__.c.ghsa_id)
+            .where(or_(*[GHSAAffected.__table__.c.package_name.ilike(f"%{t}%", escape="\\") for t in esc_terms]))
+            .distinct()
         )
-        .filter(
-            GHSACache.published_at.isnot(None),
-            GHSACache.published_at >= start,
+        gh_qry = (
+            db.query(
+                func.date_trunc("day", GHSACache.published_at).label("d"),
+                func.count(GHSACache.ghsa_id).label("n"),
+            )
+            .filter(
+                GHSACache.published_at.isnot(None),
+                GHSACache.published_at >= start,
+                or_(
+                    *[GHSACache.ghsa_id.ilike(f"%{t}%", escape="\\") for t in esc_terms],
+                    *[GHSACache.cve_id.ilike(f"%{t}%", escape="\\") for t in esc_terms],
+                    *[GHSACache.summary.ilike(f"%{t}%", escape="\\") for t in esc_terms],
+                    *[GHSACache.description.ilike(f"%{t}%", escape="\\") for t in esc_terms],
+                    *[GHSACache.html_url.ilike(f"%{t}%", escape="\\") for t in esc_terms],
+                    GHSACache.ghsa_id.in_(pkg_wl_sub),
+                ),
+            )
         )
-    )
-    if end is not None:
-        gh_qry = gh_qry.filter(GHSACache.published_at < end)
+        if end is not None:
+            gh_qry = gh_qry.filter(GHSACache.published_at < end)
 
-    for d, n in gh_qry.group_by("d").all():
-        if d is None:
-            continue
-        key = d.date().isoformat()
-        pt = out.setdefault(key, TimelinePoint(date=key))
-        pt.ghsa_count += int(n)
+        for d, n in gh_qry.group_by("d").all():
+            if d is None:
+                continue
+            key = d.date().isoformat()
+            pt = out.setdefault(key, TimelinePoint(date=key))
+            pt.ghsa_count += int(n)
 
     return [out[k] for k in sorted(out.keys())]
 
@@ -386,6 +427,7 @@ def cve_publish_timeline(
         .join(Asset, Asset.id == AssetCVEMatch.asset_id)
         .filter(
             AssetCVEMatch.asset_version_history_id.is_(None),
+            AssetCVEMatch.status == "open",
             Asset.status == "active",
             CVECache.is_rejected.is_(False),
             CVECache.published_date.isnot(None),
