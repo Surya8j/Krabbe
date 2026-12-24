@@ -907,29 +907,26 @@ body.sidebar-collapsed .sidebar-item[data-label]:hover::after { opacity: 1; }
   padding-right: 12px;
 }
 .access-legend td {
-  padding: 6px 12px;
+  padding: 0.23em 0.55em;
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   text-align: center;
   font-size: var(--text-xs);
-  font-weight: 500;
+  font-weight: 600;
+  line-height: 1.35;
   min-width: 92px;
-  letter-spacing: 0;
+  letter-spacing: 0.02em;
   white-space: nowrap;
+  background: transparent;
 }
 /* Tier 1: remote.anon — internet attacker, no creds. The worst case. */
-.access-legend td.tier-1 { background: var(--sev-critical); color: #fff; }
+.access-legend td.tier-1 { background: transparent; color: var(--sev-critical); border: 1px solid var(--sev-critical); }
 /* Tier 2: remote.user + adjacent.anon — one barrier (creds or network). */
-.access-legend td.tier-2 { background: var(--sev-high); color: #fff; }
+.access-legend td.tier-2 { background: transparent; color: var(--sev-high);     border: 1px solid var(--sev-high); }
 /* Tier 3: remote.sudo + adjacent.user + local.anon — two barriers stacked. */
-.access-legend td.tier-3 { background: var(--sev-medium); color: #1d1d1f; }
+.access-legend td.tier-3 { background: transparent; color: var(--sev-medium);   border: 1px solid var(--sev-medium); }
 /* Tier 4: everything else — needs local/physical access AND creds. */
-.access-legend td.tier-4 { background: var(--sev-low); color: #1d1d1f; }
-
-/* Dark mode: the gold tier-3 turns the dark text muddy; flip to black-on-gold
-   in dark mode too since the gold and green tokens stay light-fill. */
-[data-theme="dark"] .access-legend td.tier-3,
-[data-theme="dark"] .access-legend td.tier-4 { color: #0a0a0a; }
+.access-legend td.tier-4 { background: transparent; color: var(--sev-low);      border: 1px solid var(--sev-low); }
 
 /* ── Stat severity colors ────────────────────────────────────────────────── */
 .stat-critical { color: var(--sev-critical); }
@@ -993,29 +990,28 @@ thead.table-light th, thead.table-light td {
   padding: 0.23em 0.55em; border-radius: var(--radius-sm);
 }
 
-/* ── Access (Attacker × creds) inline pill — matches .access-legend ──────── */
+/* ── Access (Attacker × creds) inline pill — matches .badge.severity-* ────── */
 .access-pill {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  font-weight: 500;
-  line-height: 1.35;
-  padding: 3px 8px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 0.23em 0.55em;
   border-radius: var(--radius-sm);
   white-space: nowrap;
   text-align: center;
-  letter-spacing: 0;
-  background: var(--bg-inset);
+  letter-spacing: 0.02em;
+  background: transparent;
   color: var(--text-secondary);
+  border: 1px solid var(--app-border);
 }
-.access-pill.tier-1 { background: var(--sev-critical); color: #fff; }
-.access-pill.tier-2 { background: var(--sev-high);     color: #fff; }
-.access-pill.tier-3 { background: var(--sev-medium);   color: #1d1d1f; }
-.access-pill.tier-4 { background: var(--sev-low);      color: #1d1d1f; }
-[data-bs-theme="dark"] .access-pill.tier-3,
-[data-theme="dark"] .access-pill.tier-3,
-[data-bs-theme="dark"] .access-pill.tier-4,
-[data-theme="dark"] .access-pill.tier-4 { color: #0a0a0a; }
+.access-pill.tier-1 { background: transparent; color: var(--sev-critical); border: 1px solid var(--sev-critical); }
+.access-pill.tier-2 { background: transparent; color: var(--sev-high);     border: 1px solid var(--sev-high); }
+.access-pill.tier-3 { background: transparent; color: var(--sev-medium);   border: 1px solid var(--sev-medium); }
+.access-pill.tier-4 { background: transparent; color: var(--sev-low);      border: 1px solid var(--sev-low); }
 
 /* ── NEW / CHANGED badges ────────────────────────────────────────────────── */
 .badge-new {
