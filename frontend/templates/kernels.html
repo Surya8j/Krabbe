@@ -133,10 +133,12 @@
   </div>
 </div>
 
-<!-- Bulk ignore toolbar -->
-<div id="ignore-toolbar" class="d-none mb-2 d-flex align-items-center gap-2 flex-wrap">
-  <span class="text-muted text-xs" id="selected-count">0 selected</span>
+<!-- Bulk action bar (hidden until rows are selected) -->
+<div id="ignore-toolbar" class="d-none alert alert-secondary d-flex align-items-center gap-3 mb-2 py-2 flex-wrap">
+  <span class="small fw-bold" id="selected-count">0 selected</span>
   <button class="btn btn-sm btn-outline-danger" id="bulk-ignore-btn" disabled>Ignore selected</button>
+  <button class="btn btn-sm btn-outline-secondary" id="bulk-export-btn">Export CSV</button>
+  <button class="btn btn-sm btn-outline-secondary" id="bulk-clear-btn">Clear selection</button>
 </div>
 
 <!-- Table -->

@@ -892,11 +892,11 @@
     if (!titleEl || !bodyEl) return;
     const mySeq = ++_cveDetailSeq;
 
-    // Wire ignore button — only visible on watchlist page when watchlist mode is active
+    // Wire ignore button — visible whenever the current page provides window.ignoreCve
     const ignoreBtn = document.getElementById("cve-detail-ignore-btn");
     if (ignoreBtn) {
       ignoreBtn.onclick = null;
-      if (typeof window.ignoreCve === "function" && window._wlActive) {
+      if (typeof window.ignoreCve === "function") {
         const alreadyIgnored = window._ignored && window._ignored.has(cveId);
         ignoreBtn.textContent = alreadyIgnored ? "Ignored" : "Ignore";
         ignoreBtn.disabled = !!alreadyIgnored;

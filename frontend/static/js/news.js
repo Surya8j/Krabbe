@@ -7,6 +7,7 @@ let _statsSeq = 0;
 // _watchlist: [{id, keyword}] — id is server-assigned, null for optimistic entries
 let _watchlist = [];
 let _wlActive = false;
+let _selected = new Set();
 let _selectAllPages = false;
 let _totalMatchingCount = 0;
 let _lastItems = [];
@@ -22,24 +23,24 @@ function _showSkeletonTable(tbody, rows = 10) {
   for (let i = 0; i < rows; i++) {
     const tr = document.createElement("tr");
     tr.innerHTML =
-      '<td class="ignore-col' + (_wlActive ? '' : ' d-none') + '"><span class="skeleton sk-line" style="width:16px;height:16px;display:inline-block"></span></td>' +
+      '<td class="ignore-col"><span class="skeleton sk-line" style="width:16px;height:16px;display:inline-block"></span></td>' +
       '<td><span class="skeleton sk-line" style="width:110px;height:14px;display:inline-block"></span></td>' +
       '<td><span class="skeleton sk-line" style="width:65px;height:14px;display:inline-block"></span></td>' +
       '<td data-col="access"><span class="skeleton sk-line" style="width:72px;height:14px;display:inline-block"></span></td>' +
       '<td data-col="kev_epss"><span class="skeleton sk-line" style="width:55px;height:14px;display:inline-block"></span></td>' +
       '<td><div class="skeleton sk-line mb-1" style="width:90%"></div><div class="skeleton sk-line" style="width:' + (55 + (i % 4) * 10) + '%"></div></td>' +
       '<td data-col="published"><span class="skeleton sk-line" style="width:60px;height:14px;display:inline-block"></span></td>' +
-      '<td class="ignore-col' + (_wlActive ? '' : ' d-none') + '"><span class="skeleton sk-line" style="width:40px;height:14px;display:inline-block"></span></td>';
+      '<td class="ignore-col"><span class="skeleton sk-line" style="width:40px;height:14px;display:inline-block"></span></td>';
     frag.appendChild(tr);
   }
   tbody.replaceChildren(frag);
 }
 
-function _toggleIgnoreColumns(show) {
+function _toggleIgnoreColumns() {
   document.querySelectorAll(".ignore-col").forEach(el => {
-    el.classList.toggle("d-none", !show);
+    el.classList.remove("d-none");
   });
-  _showIgnoreToolbar(show);
+  _updateSelectedCount();
 }
 
 // ── Watchlist — server-backed, localStorage as render cache ───────────────
@@ -209,6 +210,7 @@ async function fetchIgnored() {
 
 window.ignoreCve = async function ignoreCve(cveId) {
   _ignored.add(cveId);
+  _selected.delete(cveId);
   const row = document.querySelector('tr[data-cve-row="' + cveId + '"]');
   if (row) row.remove();
   _updateSelectedCount();
@@ -246,6 +248,7 @@ async function bulkIgnoreCves(cveIds) {
   if (!cveIds.length) return;
   cveIds.forEach(id => {
     _ignored.add(id);
+    _selected.delete(id);
     const row = document.querySelector('tr[data-cve-row="' + id + '"]');
     if (row) row.remove();
   });
@@ -265,20 +268,38 @@ async function bulkIgnoreCves(cveIds) {
   }
 }
 
+function _syncSelectAllHeader() {
+  const all = document.querySelectorAll(".cve-select-cb");
+  const hdr = document.getElementById("select-all-cb");
+  if (!hdr) return;
+  if (!all.length) {
+    hdr.checked = false;
+    hdr.indeterminate = false;
+    return;
+  }
+  const checkedCount = document.querySelectorAll(".cve-select-cb:checked").length;
+  hdr.checked = checkedCount === all.length;
+  hdr.indeterminate = checkedCount > 0 && checkedCount < all.length;
+}
+
 function _updateSelectedCount() {
   const checked = document.querySelectorAll(".cve-select-cb");
-  const checkedCount = document.querySelectorAll(".cve-select-cb:checked").length;
-  const allOnPageChecked = checked.length > 0 && checkedCount === checked.length;
+  const checkedOnPage = document.querySelectorAll(".cve-select-cb:checked").length;
+  const allOnPageChecked = checked.length > 0 && checkedOnPage === checked.length;
+  const totalSelected = _selected.size;
+  const tb = document.getElementById("ignore-toolbar");
+  const hasSelection = _selectAllPages || totalSelected > 0;
+  if (tb) tb.classList.toggle("d-none", !hasSelection);
 
   let banner = document.getElementById("select-all-pages-banner");
 
   if (_selectAllPages) {
-    document.getElementById("selected-count").textContent = _totalMatchingCount.toLocaleString() + " selected (all matching)";
+    document.getElementById("selected-count").textContent = _totalMatchingCount.toLocaleString() + " CVE(s) selected (all matching)";
     document.getElementById("bulk-ignore-btn").disabled = false;
     if (banner) banner.classList.add("d-none");
   } else {
-    document.getElementById("selected-count").textContent = checkedCount + " selected";
-    document.getElementById("bulk-ignore-btn").disabled = checkedCount === 0;
+    document.getElementById("selected-count").textContent = totalSelected.toLocaleString() + " selected";
+    document.getElementById("bulk-ignore-btn").disabled = totalSelected === 0;
 
     if (allOnPageChecked && _totalMatchingCount > checked.length) {
       if (!banner) {
@@ -287,7 +308,7 @@ function _updateSelectedCount() {
         banner.className = "alert alert-info py-1 px-3 mb-2 small d-flex align-items-center gap-2";
         banner.innerHTML =
           '<span>All <strong>' + checked.length + '</strong> items on this page are selected.</span>' +
-          '<button class="btn btn-sm btn-link p-0" id="select-all-pages-btn">Select all <strong>' +
+          '<button type="button" class="btn btn-sm btn-link p-0" id="select-all-pages-btn">Select all <strong>' +
           _totalMatchingCount.toLocaleString() + '</strong> items matching your filters</button>';
         const toolbar = document.getElementById("ignore-toolbar");
         toolbar.parentNode.insertBefore(banner, toolbar.nextSibling);
@@ -306,18 +327,20 @@ function _updateSelectedCount() {
       banner.classList.add("d-none");
     }
   }
+  _syncSelectAllHeader();
 }
 
-function _showIgnoreToolbar(show) {
-  const tb = document.getElementById("ignore-toolbar");
-  if (!tb) return;
-  tb.classList.toggle("d-none", !show);
-  if (!show) {
-    _selectAllPages = false;
-    const selectAllCb = document.getElementById("select-all-cb");
-    if (selectAllCb) selectAllCb.checked = false;
-    _updateSelectedCount();
-  }
+function clearSelection() {
+  _selected.clear();
+  _selectAllPages = false;
+  document.querySelectorAll(".cve-select-cb").forEach(cb => { cb.checked = false; });
+  const selectAllCb = document.getElementById("select-all-cb");
+  if (selectAllCb) { selectAllCb.checked = false; selectAllCb.indeterminate = false; }
+  _updateSelectedCount();
+}
+
+function _showIgnoreToolbar() {
+  _updateSelectedCount();
 }
 
 async function bulkIgnoreByFilter() {
@@ -513,7 +536,7 @@ function _renderTable(items, tbody) {
       cta: _hasNonDefaultFilters()
         ? { label: "Clear filters", variant: "outline-secondary", onClick: clearFilters }
         : undefined,
-      colspan: _wlActive ? 8 : 6,
+      colspan: 8,
     });
     return;
   }
@@ -534,11 +557,12 @@ function _renderTable(items, tbody) {
 
     // 1. Selection Checkbox
     const tdCb = document.createElement("td");
-    tdCb.className = "ignore-col" + (_wlActive ? "" : " d-none");
+    tdCb.className = "ignore-col";
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.className = "form-check-input cve-select-cb";
     cb.dataset.cveId = item.cve_id;
+    cb.checked = _selectAllPages || _selected.has(item.cve_id);
     tdCb.appendChild(cb);
     tr.appendChild(tdCb);
 
@@ -711,12 +735,12 @@ function _renderTable(items, tbody) {
 
     // 8. Action (Ignore button)
     const tdAct = document.createElement("td");
-    tdAct.className = "ignore-col text-end pe-3" + (_wlActive ? "" : " d-none");
+    tdAct.className = "ignore-col text-end pe-3";
     const ignBtn = document.createElement("button");
     ignBtn.type = "button";
     ignBtn.className = "btn btn-sm btn-link text-muted p-0 text-xs";
     ignBtn.textContent = "Ignore";
-    ignBtn.title = "Ignore from watchlist";
+    ignBtn.title = "Ignore CVE";
     ignBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -761,7 +785,7 @@ async function loadFeed() {
   const res = await api("/api/news?" + p);
   if (seq !== _feedSeq) return;
   if (!res.ok) {
-    tbody.innerHTML = '<tr><td colspan="' + (_wlActive ? 8 : 6) + '" class="text-center text-danger py-4">Failed to load.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="text-center text-danger py-4">Failed to load.</td></tr>';
     return;
   }
   const data = await res.json();
@@ -780,7 +804,7 @@ async function loadFeed() {
 
   _lastItems = data.items || [];
   _renderTable(_lastItems, tbody);
-  _toggleIgnoreColumns(_wlActive);
+  _updateSelectedCount();
 
   window.renderPagination("news-pagination", data, {
     scrollTop: true,
@@ -790,7 +814,7 @@ async function loadFeed() {
 }
 
 function reload() {
-  _selectAllPages = false;
+  clearSelection();
   _state.page = 1;
   savePrefs();
   loadStats();
@@ -845,8 +869,17 @@ document.addEventListener("DOMContentLoaded", () => {
   const selectAllCb = document.getElementById("select-all-cb");
   if (selectAllCb) {
     selectAllCb.addEventListener("change", function() {
-      _selectAllPages = false;
-      document.querySelectorAll(".cve-select-cb").forEach(cb => cb.checked = this.checked);
+      if (!this.checked) {
+        _selected.clear();
+        _selectAllPages = false;
+        document.querySelectorAll(".cve-select-cb").forEach(cb => { cb.checked = false; });
+        _updateSelectedCount();
+        return;
+      }
+      document.querySelectorAll(".cve-select-cb").forEach(cb => {
+        cb.checked = true;
+        _selected.add(cb.dataset.cveId);
+      });
       _updateSelectedCount();
     });
   }
@@ -855,10 +888,19 @@ document.addEventListener("DOMContentLoaded", () => {
     if (_selectAllPages) {
       bulkIgnoreByFilter();
     } else {
-      const ids = Array.from(document.querySelectorAll(".cve-select-cb:checked")).map(cb => cb.dataset.cveId);
-      bulkIgnoreCves(ids);
+      bulkIgnoreCves(Array.from(_selected));
     }
   });
+
+  const bulkClearBtn = document.getElementById("bulk-clear-btn");
+  if (bulkClearBtn) bulkClearBtn.addEventListener("click", clearSelection);
+
+  const bulkExportBtn = document.getElementById("bulk-export-btn");
+  if (bulkExportBtn) {
+    bulkExportBtn.addEventListener("click", () => {
+      document.getElementById("export-btn").click();
+    });
+  }
 
   // Shift-click range selection across table checkboxes
   let _shiftAnchor = null;
@@ -866,6 +908,10 @@ document.addEventListener("DOMContentLoaded", () => {
   tbody.addEventListener("click", e => {
     const cb = e.target.closest(".cve-select-cb");
     if (!cb) return;
+    const applyCb = (el) => {
+      if (el.checked) _selected.add(el.dataset.cveId);
+      else _selected.delete(el.dataset.cveId);
+    };
     if (e.shiftKey && _shiftAnchor && _shiftAnchor !== cb && document.body.contains(_shiftAnchor)) {
       const all = Array.from(document.querySelectorAll(".cve-select-cb"));
       const i = all.indexOf(_shiftAnchor);
@@ -873,8 +919,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (i >= 0 && j >= 0) {
         const [lo, hi] = i < j ? [i, j] : [j, i];
         const want = cb.checked;
-        for (let k = lo; k <= hi; k++) all[k].checked = want;
+        for (let k = lo; k <= hi; k++) {
+          all[k].checked = want;
+          applyCb(all[k]);
+        }
       }
+    } else {
+      applyCb(cb);
     }
     _shiftAnchor = cb;
     _selectAllPages = false;
@@ -920,19 +971,23 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.getElementById("news-since").addEventListener("change", reload);
   document.getElementById("news-refresh-btn").addEventListener("click", reload);
-  document.getElementById("export-btn").addEventListener("click", () => {
-    const p = new URLSearchParams();
-    const selected = _selectAllPages
-      ? []
-      : Array.from(document.querySelectorAll(".cve-select-cb:checked")).map(cb => cb.dataset.cveId);
-
-    if (selected.length > 0) {
-      p.set("ids", selected.join(","));
+  document.getElementById("export-btn").addEventListener("click", async () => {
+    if (_selected.size > 0 && !_selectAllPages) {
+      const res = await api("/api/export/intel/selected", {
+        method: "POST",
+        body: JSON.stringify({ ids: Array.from(_selected) }),
+      });
+      if (!res.ok) { toast("Export failed", "danger"); return; }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = "cve_intel.csv";
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
     } else {
       const fp = _getNewsFilterParams();
-      fp.forEach((v, k) => p.set(k, v));
+      window.location.href = "/api/export/intel?" + fp.toString();
     }
-    window.location.href = "/api/export/intel?" + p.toString();
   });
 
   document.getElementById("filter-severity").addEventListener("change", reload);

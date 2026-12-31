@@ -125,10 +125,12 @@
   </div>
 </div>
 
-<!-- Bulk ignore toolbar (visible only in watchlist mode) -->
-<div id="ignore-toolbar" class="d-none mb-2 d-flex align-items-center gap-2 flex-wrap">
-  <span class="text-muted text-xs" id="selected-count">0 selected</span>
+<!-- Bulk action bar (hidden until rows are selected) -->
+<div id="ignore-toolbar" class="d-none alert alert-secondary d-flex align-items-center gap-3 mb-2 py-2 flex-wrap">
+  <span class="small fw-bold" id="selected-count">0 selected</span>
   <button class="btn btn-sm btn-outline-danger" id="bulk-ignore-btn" disabled>Ignore selected</button>
+  <button class="btn btn-sm btn-outline-secondary" id="bulk-export-btn">Export CSV</button>
+  <button class="btn btn-sm btn-outline-secondary" id="bulk-clear-btn">Clear selection</button>
 </div>
 
 <!-- Table -->
@@ -137,7 +139,7 @@
     <table class="table table-sm table-hover mb-0" id="news-table" style="table-layout:fixed;width:100%">
       <thead class="table-light">
         <tr>
-          <th style="width:36px" class="ignore-col d-none">
+          <th style="width:36px" class="ignore-col">
             <input class="form-check-input" type="checkbox" id="select-all-cb" title="Select all on this page">
           </th>
           <th style="width:155px">CVE ID</th>
@@ -146,11 +148,11 @@
           <th style="width:115px" data-col="kev_epss">KEV / EPSS</th>
           <th>Description</th>
           <th style="width:100px" data-col="published">Published</th>
-          <th style="width:76px" class="ignore-col d-none text-end pe-3">Action</th>
+          <th style="width:76px" class="ignore-col text-end pe-3">Action</th>
         </tr>
       </thead>
       <tbody id="news-tbody">
-        <tr><td colspan="6" class="text-center text-muted py-4">Loading…</td></tr>
+        <tr><td colspan="8" class="text-center text-muted py-4">Loading…</td></tr>
       </tbody>
     </table>
   </div>

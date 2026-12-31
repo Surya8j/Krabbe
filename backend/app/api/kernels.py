@@ -4,17 +4,19 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Query as SAQuery, Session
 
 from app.api._filters import apply_text_search, ignored_cves_subquery
 from app.api._intel import default_since
-from app.api.deps import current_user
+from app.api.deps import current_user, request_context, verify_csrf
 from app.database import get_db
 from app.models import CVEAffectedProduct, CVECache, User
+from app.models.watchlist import UserIgnoredCVE
 from app.schemas.common import Page
+from app.services.audit_service import write_audit
 from app.utils.schemas import UTCModel
 from app.utils.time import utc_naive_now
 
@@ -389,3 +391,87 @@ def list_kernel_cves(
         items.append(item)
 
     return Page(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.post("/ignore/bulk-filter", status_code=200)
+def bulk_ignore_kernels_by_filter(
+    request: Request,
+    kernels: Optional[str] = Query(default=None, max_length=100),
+    q: Optional[str] = None,
+    severity: Optional[str] = None,
+    kev_only: bool = False,
+    all_time: bool = False,
+    since: Optional[str] = None,
+    epss_min: Optional[float] = None,
+    changed_only: bool = False,
+    new_only: bool = False,
+    exclude_unknown: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+    _: None = Depends(verify_csrf),
+) -> dict:
+    """Ignore all kernel CVEs matching the current Kernels feed filters."""
+    parsed_since: Optional[date] = None
+    if since and not all_time:
+        try:
+            parsed_since = date.fromisoformat(since)
+        except ValueError:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"Invalid since date: {since!r}",
+            )
+    qry, _eff = build_kernels_query(
+        db,
+        user,
+        kernels=kernels,
+        since=parsed_since,
+        all_time=all_time,
+        q=q,
+        severity=severity,
+        kev_only=kev_only,
+        changed_only=changed_only,
+        new_only=new_only,
+        epss_min=epss_min,
+        exclude_unknown=exclude_unknown,
+    )
+    qry = qry.with_entities(CVECache.cve_id)
+
+    MAX_BULK = 10_000
+    already_sub = (
+        db.query(UserIgnoredCVE.cve_id)
+        .filter(UserIgnoredCVE.user_id == user.id)
+        .scalar_subquery()
+    )
+    qry = qry.filter(~CVECache.cve_id.in_(already_sub)).limit(MAX_BULK)
+
+    cve_ids = [r.cve_id for r in qry.all()]
+    truncated = len(cve_ids) >= MAX_BULK
+    for cve_id in cve_ids:
+        db.add(UserIgnoredCVE(user_id=user.id, cve_id=cve_id))
+    if cve_ids:
+        ctx = request_context(request)
+        write_audit(
+            db,
+            user_id=user.id,
+            actor_username=user.username,
+            action="watchlist.cve.bulk_ignore_filter",
+            resource_type="cve",
+            resource_id="bulk_kernels",
+            details={
+                "count": len(cve_ids),
+                "filters": {
+                    "kernels": kernels,
+                    "q": q,
+                    "severity": severity,
+                    "kev_only": kev_only,
+                    "changed_only": changed_only,
+                    "new_only": new_only,
+                    "epss_min": epss_min,
+                },
+            },
+            ip_address=ctx["ip"],
+            user_agent=ctx["user_agent"],
+        )
+    db.commit()
+    return {"ignored": len(cve_ids), "truncated": truncated, "max_per_request": MAX_BULK}
+

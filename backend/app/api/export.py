@@ -10,12 +10,13 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import cast as sa_cast, extract, func
 from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.orm import Session
 
 from app.api._filters import apply_text_search
-from app.api.deps import current_user
+from app.api.deps import current_user, verify_csrf
 from app.database import get_db
 from app.models import User
 from app.models.cve import CVECache
@@ -33,6 +34,10 @@ _AV_RE = re.compile(r"AV:([NALP])", re.IGNORECASE)
 _PR_RE = re.compile(r"PR:([NLH])", re.IGNORECASE)
 _AV_MAP = {"N": "remote", "A": "adjacent", "L": "local", "P": "physical"}
 _PR_MAP = {"N": "anon", "L": "user", "H": "sudo"}
+
+
+class SelectedIDsExportRequest(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=10000)
 
 
 def cvss_access_label(vector: Optional[str]) -> str:
@@ -148,6 +153,47 @@ def export_intel(
     return _csv_response(data, headers, f"cve_intel_{date.today()}.csv", truncated=len(rows) == EXPORT_LIMIT)
 
 
+@router.post("/intel/selected")
+def export_intel_selected(
+    payload: SelectedIDsExportRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+    _: None = Depends(verify_csrf),
+) -> StreamingResponse:
+    from app.api._intel import ignored_cves_subquery
+
+    cve_id_list = [i.strip() for i in payload.ids if i and i.strip()][:EXPORT_LIMIT]
+    rows = (
+        db.query(CVECache)
+        .filter(
+            CVECache.cve_id.in_(cve_id_list),
+            CVECache.is_rejected.is_(False),
+            ~CVECache.cve_id.in_(ignored_cves_subquery(user, db)),
+        )
+        .order_by(CVECache.published_date.desc().nullslast())
+        .all()
+    )
+    headers = [
+        "CVE ID", "Severity", "CVSS v3 Score", "Access (Attacker x Creds)",
+        "EPSS Score", "EPSS Percentile", "KEV", "Published Date", "Description",
+    ]
+    data = [
+        [
+            r.cve_id,
+            r.severity or "",
+            r.cvss_v3_score if r.cvss_v3_score is not None else "",
+            cvss_access_label(r.cvss_v3_vector),
+            f"{r.epss_score:.4f}" if r.epss_score is not None else "",
+            f"{r.epss_percentile:.4f}" if r.epss_percentile is not None else "",
+            "Yes" if r.is_kev else "No",
+            r.published_date.date().isoformat() if r.published_date else "",
+            (r.description or "").replace("\n", " ")[:500],
+        ]
+        for r in rows
+    ]
+    return _csv_response(data, headers, f"cve_intel_{date.today()}.csv", truncated=len(rows) == EXPORT_LIMIT)
+
+
 @router.get("/kernels")
 def export_kernels(
     ids: Optional[str] = Query(default=None, max_length=5000),
@@ -218,6 +264,49 @@ def export_kernels(
     return _csv_response(data, headers, f"kernel_cves_{date.today()}.csv", truncated=len(rows) == EXPORT_LIMIT)
 
 
+@router.post("/kernels/selected")
+def export_kernels_selected(
+    payload: SelectedIDsExportRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+    _: None = Depends(verify_csrf),
+) -> StreamingResponse:
+    from app.api.kernels import classify_kernel_cve
+    from app.api._intel import ignored_cves_subquery
+
+    cve_id_list = [i.strip() for i in payload.ids if i and i.strip()][:EXPORT_LIMIT]
+    rows = (
+        db.query(CVECache)
+        .filter(
+            CVECache.cve_id.in_(cve_id_list),
+            CVECache.is_rejected.is_(False),
+            ~CVECache.cve_id.in_(ignored_cves_subquery(user, db)),
+        )
+        .order_by(CVECache.published_date.desc().nullslast())
+        .all()
+    )
+    headers = [
+        "CVE ID", "Kernel", "Severity", "CVSS v3 Score", "Access (Attacker x Creds)",
+        "EPSS Score", "EPSS Percentile", "KEV", "Published Date", "Description",
+    ]
+    data = [
+        [
+            r.cve_id,
+            ", ".join(classify_kernel_cve(r.description, [])),
+            r.severity or "UNSCORED",
+            r.cvss_v3_score if r.cvss_v3_score is not None else "",
+            cvss_access_label(r.cvss_v3_vector),
+            f"{r.epss_score:.4f}" if r.epss_score is not None else "",
+            f"{r.epss_percentile:.4f}" if r.epss_percentile is not None else "",
+            "Yes" if r.is_kev else "No",
+            r.published_date.date().isoformat() if r.published_date else "",
+            (r.description or "").replace("\n", " ")[:500],
+        ]
+        for r in rows
+    ]
+    return _csv_response(data, headers, f"kernel_cves_{date.today()}.csv", truncated=len(rows) == EXPORT_LIMIT)
+
+
 
 @router.get("/github")
 def export_github(
@@ -264,6 +353,61 @@ def export_github(
         )
         rows = qry.order_by(GHSACache.published_at.desc().nullslast()).limit(EXPORT_LIMIT).all()
 
+    ghsa_ids = [r.ghsa_id for r in rows]
+    pkg_map: dict[str, list[str]] = {}
+    if ghsa_ids:
+        for a in db.query(GHSAAffected).filter(GHSAAffected.ghsa_id.in_(ghsa_ids)).all():
+            rng = f" ({a.vulnerable_version_range})" if a.vulnerable_version_range else ""
+            pkg_map.setdefault(a.ghsa_id, []).append(f"{a.ecosystem}:{a.package_name}{rng}")
+
+    missing_cve_ids = [r.cve_id for r in rows if r.cve_id and (not r.cvss_vector or r.cvss_score is None)]
+    cve_fb: dict[str, tuple[Optional[str], Optional[float]]] = {}
+    if missing_cve_ids:
+        for cid, vec, score in (
+            db.query(CVECache.cve_id, CVECache.cvss_v3_vector, CVECache.cvss_v3_score)
+            .filter(CVECache.cve_id.in_(missing_cve_ids))
+            .all()
+        ):
+            cve_fb[cid] = (vec, float(score) if score is not None else None)
+
+    headers = [
+        "GHSA ID", "CVE ID", "Severity", "CVSS Score", "Access (Attacker x Creds)",
+        "Affected Packages", "Published Date", "Updated Date", "URL", "Summary",
+    ]
+    data = []
+    for r in rows:
+        fb_vec, fb_score = cve_fb.get(r.cve_id, (None, None)) if r.cve_id else (None, None)
+        vec = r.cvss_vector or fb_vec
+        score = r.cvss_score if r.cvss_score is not None else fb_score
+        data.append([
+            r.ghsa_id,
+            r.cve_id or "",
+            r.severity or "",
+            score if score is not None else "",
+            cvss_access_label(vec),
+            "; ".join(pkg_map.get(r.ghsa_id, [])),
+            r.published_at.date().isoformat() if r.published_at else "",
+            r.updated_at.date().isoformat() if r.updated_at else "",
+            r.html_url or "",
+            (r.summary or "").replace("\n", " ")[:500],
+        ])
+    return _csv_response(data, headers, f"github_advisories_{date.today()}.csv", truncated=len(rows) == EXPORT_LIMIT)
+
+
+@router.post("/github/selected")
+def export_github_selected(
+    payload: SelectedIDsExportRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+    _: None = Depends(verify_csrf),
+) -> StreamingResponse:
+    ghsa_id_list = [i.strip() for i in payload.ids if i and i.strip()][:EXPORT_LIMIT]
+    rows = (
+        db.query(GHSACache)
+        .filter(GHSACache.ghsa_id.in_(ghsa_id_list))
+        .order_by(GHSACache.published_at.desc().nullslast())
+        .all()
+    )
     ghsa_ids = [r.ghsa_id for r in rows]
     pkg_map: dict[str, list[str]] = {}
     if ghsa_ids:
