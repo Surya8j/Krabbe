@@ -1630,10 +1630,58 @@ body[data-density="spacious"] .table-sm th { padding: 0.8rem 0.875rem; }
 #news-table.hide-col-access       [data-col="access"],
 #news-table.hide-col-kev_epss     [data-col="kev_epss"],
 #news-table.hide-col-published    [data-col="published"],
+#kernels-table.hide-col-kernel    [data-col="kernel"],
+#kernels-table.hide-col-access    [data-col="access"],
+#kernels-table.hide-col-kev_epss  [data-col="kev_epss"],
+#kernels-table.hide-col-published [data-col="published"],
 #gh-table.hide-col-access         [data-col="access"],
 #gh-table.hide-col-cve            [data-col="cve"],
 #gh-table.hide-col-packages       [data-col="packages"],
 #gh-table.hide-col-published      [data-col="published"] { display: none; }
+
+/* ── Kernel family outline badges ────────────────────────────────────────── */
+.badge.kernel-badge {
+  display: inline-block;
+  padding: 0.23em 0.55em;
+  line-height: 1;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: transparent !important;
+  border: 1px solid var(--text-muted);
+  color: var(--text-primary);
+}
+.badge.kernel-badge-linux {
+  color: #d97706 !important;
+  border-color: #d97706 !important;
+}
+[data-bs-theme="dark"] .badge.kernel-badge-linux,
+[data-theme="dark"] .badge.kernel-badge-linux {
+  color: #fbbf24 !important;
+  border-color: #fbbf24 !important;
+}
+.badge.kernel-badge-windows {
+  color: #0284c7 !important;
+  border-color: #0284c7 !important;
+}
+[data-bs-theme="dark"] .badge.kernel-badge-windows,
+[data-theme="dark"] .badge.kernel-badge-windows {
+  color: #38bdf8 !important;
+  border-color: #38bdf8 !important;
+}
+.badge.kernel-badge-darwin {
+  color: #7c3aed !important;
+  border-color: #7c3aed !important;
+}
+[data-bs-theme="dark"] .badge.kernel-badge-darwin,
+[data-theme="dark"] .badge.kernel-badge-darwin {
+  color: #a78bfa !important;
+  border-color: #a78bfa !important;
+}
+.kernel-pill-focused {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
+}
 
 .col-toggle-menu { min-width: 160px; padding: 6px 0; }
 .col-toggle-menu .form-check {

@@ -157,6 +157,15 @@ def news_page(request: Request, db: Session = Depends(get_db)) -> Response:
         news_window_days=int(config.get("display.default_news_window_days", 90))))
 
 
+@router.get("/kernels", response_class=HTMLResponse)
+def kernels_page(request: Request, db: Session = Depends(get_db)) -> Response:
+    user, redir = _require_user(request, db)
+    if redir:
+        return redir
+    return templates.TemplateResponse("kernels.html", _ctx(request, user,
+        news_window_days=int(config.get("display.default_news_window_days", 90))))
+
+
 # ----- admin pages -----
 
 

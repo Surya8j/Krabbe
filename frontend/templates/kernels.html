@@ -1,0 +1,176 @@
+{% extends "base.html" %}
+{% block title %}Kernels &middot; {{ app_name }}{% endblock %}
+{% block content %}
+
+<div class="page-header">
+  <div>
+    <div class="page-header-title">Kernels</div>
+    <div class="page-header-sub">Dedicated kernel vulnerability feed across Linux, Windows, and Darwin (XNU / macOS).</div>
+  </div>
+  <div class="page-header-actions">
+    <button id="clear-filters-btn" class="btn btn-sm btn-outline-secondary d-none">Clear filters</button>
+    <div class="form-check mb-0">
+      <input type="checkbox" class="form-check-input" id="all-time-toggle">
+      <label class="form-check-label text-xs" for="all-time-toggle">All time</label>
+    </div>
+    <label class="text-muted text-xs mb-0" for="kernels-since">Since</label>
+    <input type="date" class="form-control form-control-sm" id="kernels-since" min="2026-05-07" style="width:145px">
+    <div class="dropdown">
+      <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">Columns</button>
+      <ul class="dropdown-menu col-toggle-menu" id="kernels-col-menu">
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="kernel" checked> Kernel</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="access" checked> Access</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="kev_epss" checked> KEV / EPSS</label></li>
+        <li><label class="form-check"><input class="form-check-input" type="checkbox" data-col="published" checked> Published</label></li>
+      </ul>
+    </div>
+    <button class="btn btn-sm btn-outline-secondary" id="kernels-refresh-btn" title="Refresh">Refresh</button>
+    <button class="btn btn-sm btn-outline-secondary" id="export-btn" title="Export current view as CSV">Export CSV</button>
+  </div>
+</div>
+
+<!-- Kernel Selection card (mirrors Watchlist card on CVE Intel & GitHub Advisories, using selection instead of free-text input) -->
+<div class="card mb-3">
+  <div class="card-header d-flex justify-content-between align-items-center py-2 wl-card-header" id="kernel-card-header" style="cursor:pointer;user-select:none">
+    <span class="d-flex align-items-center gap-2">
+      <span id="kernel-chevron" class="wl-chevron">&#9660;</span>
+      <span>Kernel Selection</span>
+    </span>
+    <span class="d-flex align-items-center gap-3 mx-3 header-stats-strip" id="wl-stats">
+      <span id="stat-total"    style="color:var(--text-muted)"   title="Total">—</span>
+      <span id="stat-critical" style="color:var(--sev-critical)" title="Critical">—</span>
+      <span id="stat-high"     style="color:var(--sev-high)"     title="High">—</span>
+      <span id="stat-medium"   style="color:var(--sev-medium)"   title="Medium">—</span>
+      <span id="stat-low"      style="color:var(--sev-low)"      title="Low">—</span>
+      <span id="stat-unscored" style="color:var(--text-muted)"   title="Unscored">—</span>
+      <span id="stat-kev"      style="color:var(--kev-color)"    title="KEV">—</span>
+    </span>
+    <button class="btn btn-sm btn-primary py-0 px-2" id="kernel-filter-btn">All selected ✓</button>
+  </div>
+  <div class="card-body py-2 px-3" id="kernel-card-body">
+    <div id="kernel-tags" style="min-height:30px;margin-bottom:0.5rem"></div>
+    <div class="d-flex gap-2 align-items-center flex-wrap" id="kernel-add-row">
+      <select class="form-select form-select-sm" id="kernel-select" style="width:190px">
+        <option value="linux">Linux Kernel</option>
+        <option value="windows">Windows Kernel</option>
+        <option value="darwin">Darwin (XNU / macOS)</option>
+      </select>
+      <button class="btn btn-sm btn-outline-primary px-2" id="kernel-add-btn">Add</button>
+      <div class="d-flex gap-1 align-items-center ms-1" id="kernel-quick-add"></div>
+    </div>
+    <p class="text-muted text-xs mb-0 mt-1" id="kernel-hint" style="min-height:2.4em">Select kernels to track (Linux, Windows, Darwin). Click any kernel pill to isolate it, or click again to view all selected kernels.</p>
+  </div>
+</div>
+
+<!-- Filters: matches the CVE Intel grouped pattern — Search | Content filters | Time | summary -->
+<div class="card mb-3 filter-bar-card">
+  <div class="card-body py-2">
+    <div class="d-flex align-items-end flex-wrap" style="gap:8px 12px">
+      <!-- Group 1: Search -->
+      <div class="filter-group" style="flex:1 1 280px;min-width:200px">
+        <div class="d-flex align-items-center gap-1 mb-1">
+          <label class="form-label mb-0">Search</label>
+          <span class="text-muted" style="font-size:var(--text-xs)">· live</span>
+        </div>
+        <input class="form-control form-control-sm" id="filter-q" placeholder="CVE ID, subsystem, driver, or description… (use ; for multiple terms)">
+      </div>
+
+      <span class="filter-bar-sep" aria-hidden="true"></span>
+
+      <!-- Group 2: Content filters -->
+      <div class="filter-group">
+        <label class="form-label">Severity</label>
+        <select class="form-select form-select-sm" id="filter-severity" style="width:130px">
+          <option value="">All</option>
+          <option value="CRITICAL">Critical</option>
+          <option value="HIGH">High</option>
+          <option value="MEDIUM">Medium</option>
+          <option value="LOW">Low</option>
+          <option value="UNKNOWN">Unscored</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <label class="form-label mb-1">EPSS min %</label>
+        <input class="form-control form-control-sm" type="number" id="filter-epss" min="0" max="100" step="0.01" placeholder="e.g. 10" style="width:90px">
+      </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-kev">
+          <label class="form-check-label text-sm" for="filter-kev">KEV only</label>
+        </div>
+      </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-exclude-unknown">
+          <label class="form-check-label text-sm" for="filter-exclude-unknown">Hide unscored</label>
+        </div>
+      </div>
+
+      <span class="filter-bar-sep" aria-hidden="true"></span>
+
+      <!-- Group 3: Time scope -->
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-changed">
+          <label class="form-check-label text-sm" for="filter-changed">Changed (7d)</label>
+        </div>
+      </div>
+      <div class="filter-group">
+        <label class="form-label d-block">&nbsp;</label>
+        <div class="form-check mb-0">
+          <input class="form-check-input" type="checkbox" id="filter-new">
+          <label class="form-check-label text-sm" for="filter-new">New (24h)</label>
+        </div>
+      </div>
+
+      <div class="ms-auto" style="padding-bottom:6px">
+        <span class="text-muted text-xs" id="kernels-filter-count">—</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Bulk ignore toolbar -->
+<div id="ignore-toolbar" class="d-none mb-2 d-flex align-items-center gap-2 flex-wrap">
+  <span class="text-muted text-xs" id="selected-count">0 selected</span>
+  <button class="btn btn-sm btn-outline-danger" id="bulk-ignore-btn" disabled>Ignore selected</button>
+</div>
+
+<!-- Table -->
+<div class="card mb-3">
+  <div class="card-body p-0 overflow-x-auto">
+    <table class="table table-sm table-hover mb-0" id="kernels-table" style="table-layout:fixed;width:100%">
+      <thead class="table-light">
+        <tr>
+          <th style="width:36px" class="ignore-col">
+            <input class="form-check-input" type="checkbox" id="select-all-cb" title="Select all on this page">
+          </th>
+          <th style="width:155px">CVE ID</th>
+          <th style="width:95px" data-col="kernel">Kernel</th>
+          <th style="width:105px">Severity</th>
+          <th style="width:115px" data-col="access">Access</th>
+          <th style="width:115px" data-col="kev_epss">KEV / EPSS</th>
+          <th>Description</th>
+          <th style="width:100px" data-col="published">Published</th>
+          <th style="width:76px" class="ignore-col text-end pe-3">Action</th>
+        </tr>
+      </thead>
+      <tbody id="kernels-tbody">
+        <tr><td colspan="9" class="text-center text-muted py-4">Loading…</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="card-footer d-flex justify-content-between align-items-center">
+    <span class="text-muted text-xs" id="kernels-summary">—</span>
+    <nav><ul class="pagination pagination-sm mb-0" id="kernels-pagination"></ul></nav>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script>window._newsWindowDays = {{ news_window_days }};</script>
+<script src="/static/js/kernels.js?v={{ sv }}" defer></script>
+{% endblock %}

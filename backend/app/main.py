@@ -32,6 +32,7 @@ from app.api import export as api_export
 from app.api import metrics as api_metrics
 from app.api import search as api_search
 from app.api import github as api_github
+from app.api import kernels as api_kernels
 from app.api.deps import current_user
 from app.models import User
 from app.routes import pages
@@ -275,6 +276,7 @@ app.include_router(api_export.router)
 app.include_router(api_metrics.router)
 app.include_router(api_search.router)
 app.include_router(api_github.router)
+app.include_router(api_kernels.router)
 
 # HTML pages
 app.include_router(pages.router)

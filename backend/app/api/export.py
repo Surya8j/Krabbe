@@ -148,6 +148,77 @@ def export_intel(
     return _csv_response(data, headers, f"cve_intel_{date.today()}.csv", truncated=len(rows) == EXPORT_LIMIT)
 
 
+@router.get("/kernels")
+def export_kernels(
+    ids: Optional[str] = Query(default=None, max_length=5000),
+    kernels: Optional[str] = Query(default=None, max_length=100),
+    q: Optional[str] = Query(default=None, max_length=300),
+    severity: Optional[str] = Query(default=None),
+    kev_only: bool = Query(default=False),
+    all_time: bool = Query(default=False),
+    since: Optional[date] = Query(default=None),
+    epss_min: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    changed_only: bool = Query(default=False),
+    new_only: bool = Query(default=False),
+    exclude_unknown: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> StreamingResponse:
+    from app.api.kernels import build_kernels_query, classify_kernel_cve
+    from app.api._intel import ignored_cves_subquery
+
+    if ids:
+        cve_id_list = [i.strip() for i in ids.split(",") if i.strip()]
+        rows = (
+            db.query(CVECache)
+            .filter(
+                CVECache.cve_id.in_(cve_id_list),
+                CVECache.is_rejected.is_(False),
+                ~CVECache.cve_id.in_(ignored_cves_subquery(user, db)),
+            )
+            .order_by(CVECache.published_date.desc().nullslast())
+            .all()
+        )
+    else:
+        qry, _ = build_kernels_query(
+            db,
+            user,
+            kernels=kernels,
+            since=since,
+            all_time=all_time,
+            q=q,
+            severity=severity,
+            kev_only=kev_only,
+            changed_only=changed_only,
+            new_only=new_only,
+            epss_min=epss_min,
+            exclude_unknown=exclude_unknown,
+        )
+        rows = qry.order_by(CVECache.published_date.desc().nullslast()).limit(EXPORT_LIMIT).all()
+
+    headers = [
+        "CVE ID", "Kernel", "Severity", "CVSS v3 Score", "Access (Attacker x Creds)",
+        "EPSS Score", "EPSS Percentile", "KEV", "Published Date", "Description",
+    ]
+    data = [
+        [
+            r.cve_id,
+            ", ".join(classify_kernel_cve(r.description, [])),
+            r.severity or "UNSCORED",
+            r.cvss_v3_score if r.cvss_v3_score is not None else "",
+            cvss_access_label(r.cvss_v3_vector),
+            f"{r.epss_score:.4f}" if r.epss_score is not None else "",
+            f"{r.epss_percentile:.4f}" if r.epss_percentile is not None else "",
+            "Yes" if r.is_kev else "No",
+            r.published_date.date().isoformat() if r.published_date else "",
+            (r.description or "").replace("\n", " ")[:500],
+        ]
+        for r in rows
+    ]
+    return _csv_response(data, headers, f"kernel_cves_{date.today()}.csv", truncated=len(rows) == EXPORT_LIMIT)
+
+
+
 @router.get("/github")
 def export_github(
     ids: Optional[str] = Query(default=None, max_length=5000),
